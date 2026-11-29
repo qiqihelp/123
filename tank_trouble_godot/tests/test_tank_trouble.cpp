@@ -74,30 +74,46 @@ void test_bullet_cap_and_ricochet() {
     CHECK(world.phase() == GamePhase::kPlaying);
     CHECK(world.tanks().size() == 2);
 
-    // Fire 8 times rapidly as Player 1; standard cannon cap must clamp active bullets to <= 5!
+    // Give P1 a temporary shield so ricochets in tight cells don't kill P1 before firing all 8 test shots!
+    Vec2 p1_start = world.tanks()[0].pos;
+    world.debug_spawn_crate(p1_start, PowerupKind::kShield);
+    world.step(0.02f, idle);
+    CHECK(world.tanks()[0].has_shield);
+
+    // Fire 8 times rapidly as Player 1 while turning slightly so bullets fan out across the maze!
+    // Standard cannon cap must clamp active bullets to <= 5 at all times!
+    int max_seen_active = 0;
+    int max_bounces_seen = 0;
     for (int shot = 0; shot < 8; ++shot) {
         std::array<PlayerInput, 3> in{};
+        in[0].turn = 0.85f;
         in[0].fire_pressed = true;
         in[0].fire_held = true;
         world.step(0.02f, in);
-        // Wait cooldown (0.20s)
+        max_seen_active = std::max(max_seen_active, world.tanks()[0].active_standard_bullets);
+        CHECK(world.tanks()[0].active_standard_bullets <= 5);
         for (int w = 0; w < 10; ++w) {
-            world.step(0.02f, idle);
+            std::array<PlayerInput, 3> move{};
+            move[0].turn = 0.85f;
+            world.step(0.02f, move);
+            max_seen_active = std::max(max_seen_active, world.tanks()[0].active_standard_bullets);
+            for (const Projectile &p : world.projectiles()) {
+                max_bounces_seen = std::max(max_bounces_seen, p.bounce_count);
+            }
         }
     }
 
-    CHECK(!world.projectiles().empty());
+    CHECK(max_seen_active >= 2);
     CHECK(world.tanks()[0].active_standard_bullets <= 5);
 
     // Step 1.5 seconds so bullets travel and bounce off maze walls
-    int total_bounces = 0;
     for (int f = 0; f < 75; ++f) {
         world.step(0.02f, idle);
         for (const Projectile &p : world.projectiles()) {
-            total_bounces = std::max(total_bounces, p.bounce_count);
+            max_bounces_seen = std::max(max_bounces_seen, p.bounce_count);
         }
     }
-    CHECK(total_bounces >= 1);
+    CHECK(max_bounces_seen >= 1);
 }
 
 void test_all_special_weapons_and_powerups() {
