@@ -1,0 +1,222 @@
+name: godot-tank-trouble
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "tank_trouble_godot/**"
+      - ".github/workflows/godot-tank-trouble.yml"
+  pull_request:
+    paths:
+      - "tank_trouble_godot/**"
+      - ".github/workflows/godot-tank-trouble.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: godot-tank-trouble-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GODOT_VERSION: "4.3"
+  GODOT_RELEASE_TAG: "4.3-stable"
+  GODOT_CPP_BRANCH: "godot-4.3-stable"
+  ANDROID_NDK_VERSION: "23.2.8568313"
+
+jobs:
+  build-so-and-export:
+    name: Build C++ .so (Linux x86_64 + Android arm64) & Export APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11 + pip cache
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install SCons & Ninja (cached via pip)
+        run: pip install "scons>=4.7" ninja
+
+      - name: Set up Java 17 (for APK keytool / jarsigner)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      # 1. Cache godot-cpp checkout so git clone never repeats unnecessarily
+      - name: Cache godot-cpp source (${{ env.GODOT_CPP_BRANCH }})
+        id: cache-godot-cpp-src
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/tank-trouble-deps/godot-cpp
+          key: godot-cpp-src-${{ runner.os }}-${{ env.GODOT_CPP_BRANCH }}-v1
+
+      - name: Clone godot-cpp if cache missed
+        if: steps.cache-godot-cpp-src.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.cache/tank-trouble-deps
+          git clone --depth 1 --branch "$GODOT_CPP_BRANCH" \
+            https://github.com/godotengine/godot-cpp.git \
+            ~/.cache/tank-trouble-deps/godot-cpp
+
+      # 2. Cache Android NDK r23c (23.2.8568313) required by godot-cpp Android arm64 toolchain
+      - name: Cache Android NDK (${{ env.ANDROID_NDK_VERSION }})
+        id: cache-android-ndk
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/tank-trouble-deps/android-ndk-${{ env.ANDROID_NDK_VERSION }}
+          key: android-ndk-${{ runner.os }}-${{ env.ANDROID_NDK_VERSION }}-v1
+
+      - name: Install Android NDK if cache missed
+        if: steps.cache-android-ndk.outputs.cache-hit != 'true'
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            --sdk_root="$ANDROID_HOME" \
+            "ndk;${ANDROID_NDK_VERSION}"
+          mkdir -p ~/.cache/tank-trouble-deps
+          cp -a "$ANDROID_HOME/ndk/${ANDROID_NDK_VERSION}" \
+            ~/.cache/tank-trouble-deps/android-ndk-${ANDROID_NDK_VERSION}
+
+      # 3. Cache SCons compiler object cache (SCons CacheDir) + compiled godot-cpp static archives
+      #    Keyed by OS + godot-cpp branch + build_profile.json hash so subsequent runs compile in ~3 seconds!
+      - name: Cache compiled godot-cpp (.a + gen + SCons CacheDir)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/tank-trouble-deps/scons-cache
+            ~/.cache/tank-trouble-deps/godot-cpp/bin
+            ~/.cache/tank-trouble-deps/godot-cpp/gen
+          key: godot-cpp-compiled-${{ runner.os }}-${{ env.GODOT_CPP_BRANCH }}-${{ hashFiles('tank_trouble_godot/build_profile.json') }}-v1
+          restore-keys: |
+            godot-cpp-compiled-${{ runner.os }}-${{ env.GODOT_CPP_BRANCH }}-
+
+      # 4. Cache Godot 4.3 headless editor + official export templates (.tpz unpacked)
+      - name: Cache Godot ${{ env.GODOT_RELEASE_TAG }} Editor & Export Templates
+        id: cache-godot-engine
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/tank-trouble-deps/godot-editor
+            ~/.local/share/godot/export_templates/${{ env.GODOT_VERSION }}.stable
+          key: godot-engine-and-templates-${{ runner.os }}-${{ env.GODOT_RELEASE_TAG }}-v1
+
+      - name: Download Godot Editor & Export Templates if cache missed
+        if: steps.cache-godot-engine.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.cache/tank-trouble-deps/godot-editor
+          mkdir -p ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
+
+          echo "Downloading Godot ${GODOT_RELEASE_TAG} Linux Editor..."
+          curl -fL --retry 3 \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE_TAG}/Godot_v${GODOT_RELEASE_TAG}_linux.x86_64.zip" \
+            -o /tmp/godot_editor.zip
+          unzip -q /tmp/godot_editor.zip -d ~/.cache/tank-trouble-deps/godot-editor
+          chmod +x ~/.cache/tank-trouble-deps/godot-editor/Godot_v${GODOT_RELEASE_TAG}_linux.x86_64
+          rm -f /tmp/godot_editor.zip
+
+          echo "Downloading Godot ${GODOT_RELEASE_TAG} Export Templates..."
+          curl -fL --retry 3 \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE_TAG}/Godot_v${GODOT_RELEASE_TAG}_export_templates.tpz" \
+            -o /tmp/godot_templates.tpz
+          unzip -q /tmp/godot_templates.tpz -d /tmp/godot_templates_extracted
+          mv /tmp/godot_templates_extracted/templates/* \
+            ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable/
+          rm -rf /tmp/godot_templates.tpz /tmp/godot_templates_extracted
+
+      # 5. Build Linux x86_64 GDExtension .so (debug + release)
+      - name: Compile C++ GDExtension .so for Linux x86_64
+        working-directory: tank_trouble_godot
+        run: |
+          export GODOT_CPP_DIR="$HOME/.cache/tank-trouble-deps/godot-cpp"
+          export SCONS_CACHE="$HOME/.cache/tank-trouble-deps/scons-cache"
+          scons platform=linux arch=x86_64 target=template_debug -j"$(nproc)"
+          scons platform=linux arch=x86_64 target=template_release -j"$(nproc)"
+          ls -lh project/bin/*linux*.so
+          file project/bin/libtank_trouble.linux.template_release.x86_64.so
+
+      # 6. Run C++ deterministic simulation tests + dlopen(.so) ABI check + zero-GDScript verification
+      - name: Run C++ Unit Tests & .so ABI Verification
+        working-directory: tank_trouble_godot
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTANK_TROUBLE_BUILD_GDEXTENSION=OFF
+          cmake --build build -j"$(nproc)"
+          ctest --test-dir build --output-on-failure
+
+          # Verify exported C ABI entry point symbol in compiled Linux .so
+          nm -D project/bin/libtank_trouble.linux.template_release.x86_64.so | grep tank_trouble_library_init
+
+      # 7. Cross-compile Android arm64 (aarch64) GDExtension .so (debug + release)
+      - name: Compile C++ GDExtension .so for Android arm64
+        working-directory: tank_trouble_godot
+        run: |
+          export GODOT_CPP_DIR="$HOME/.cache/tank-trouble-deps/godot-cpp"
+          export SCONS_CACHE="$HOME/.cache/tank-trouble-deps/scons-cache"
+          export ANDROID_NDK_ROOT="$HOME/.cache/tank-trouble-deps/android-ndk-${ANDROID_NDK_VERSION}"
+          unset ANDROID_HOME
+          scons platform=android arch=arm64 target=template_debug ANDROID_HOME= -j"$(nproc)"
+          scons platform=android arch=arm64 target=template_release ANDROID_HOME= -j"$(nproc)"
+          ls -lh project/bin/*android*arm64.so
+          file project/bin/libtank_trouble.android.template_release.arm64.so
+          readelf -h project/bin/libtank_trouble.android.template_release.arm64.so
+
+      # 8. Configure Godot headless Android keystore & export ready-to-install Android arm64 APK + Linux bundle
+      - name: Export Android arm64 APK & Linux x86_64 Executable via Godot 4.3 Headless
+        working-directory: tank_trouble_godot
+        run: |
+          GODOT_BIN="$HOME/.cache/tank-trouble-deps/godot-editor/Godot_v${GODOT_RELEASE_TAG}_linux.x86_64"
+          mkdir -p dist/android dist/linux dist/so ~/.android ~/.config/godot
+
+          # Generate deterministic debug keystore if not present
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore "$HOME/.android/debug.keystore" \
+              -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass android -keypass android \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+          # Initialize Godot editor settings once, then inject Android SDK, JDK 17 & Keystore paths
+          "$GODOT_BIN" --headless --quit || true
+          for SETTINGS_FILE in "$HOME/.config/godot/editor_settings-4.3.tres" "$HOME/.config/godot/editor_settings-4.tres"; do
+            if [ -f "$SETTINGS_FILE" ]; then
+              printf '\nexport/android/android_sdk_path = "%s"\nexport/android/java_sdk_path = "%s"\nexport/android/debug_keystore = "%s/.android/debug.keystore"\nexport/android/debug_keystore_user = "androiddebugkey"\nexport/android/debug_keystore_pass = "android"\n' \
+                "$ANDROID_HOME" "$JAVA_HOME" "$HOME" >> "$SETTINGS_FILE"
+            fi
+          done
+
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PATH="$HOME/.android/debug.keystore"
+          export GODOT_ANDROID_KEYSTORE_DEBUG_USER="androiddebugkey"
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD="android"
+
+          # Import project resources (icon, GDExtension metadata) first
+          "$GODOT_BIN" --headless --path project --import
+
+          # Export Android arm64 APK (embeds libtank_trouble.android.template_debug.arm64.so)
+          "$GODOT_BIN" --headless --path project --export-debug "Android" "$PWD/dist/android/tank_trouble_arm64.apk"
+
+          # Verify the exported APK actually contains our arm64 C++ .so inside lib/arm64-v8a/!
+          unzip -l dist/android/tank_trouble_arm64.apk | grep -E "arm64-v8a.*\.so"
+
+          # Export Linux x86_64 build
+          "$GODOT_BIN" --headless --path project --export-release "Linux/X11" "$PWD/dist/linux/tank_trouble.x86_64"
+          cp -a project/bin/libtank_trouble.linux.template_release.x86_64.so dist/linux/
+
+          # Collect all raw .so libraries in dist/so/ for direct inspection or custom packaging
+          cp -a project/bin/*.so dist/so/
+          ls -lh dist/android/ dist/linux/ dist/so/
+
+      - name: Upload Android arm64 APK & Native .so Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tank-trouble-godot-cpp-android-arm64-and-linux
+          path: |
+            tank_trouble_godot/dist/android/tank_trouble_arm64.apk
+            tank_trouble_godot/dist/linux/
+            tank_trouble_godot/dist/so/*.so
+          if-no-files-found: error

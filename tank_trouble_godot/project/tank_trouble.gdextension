@@ -1,0 +1,22 @@
+[configuration]
+
+entry_symbol = "tank_trouble_library_init"
+compatibility_minimum = "4.3"
+reloadable = true
+
+[libraries]
+
+android.debug.arm64 = "res://bin/libtank_trouble.android.template_debug.arm64.so"
+android.release.arm64 = "res://bin/libtank_trouble.android.template_release.arm64.so"
+android.debug.x86_64 = "res://bin/libtank_trouble.android.template_debug.x86_64.so"
+android.release.x86_64 = "res://bin/libtank_trouble.android.template_release.x86_64.so"
+linux.debug.x86_64 = "res://bin/libtank_trouble.linux.template_debug.x86_64.so"
+linux.release.x86_64 = "res://bin/libtank_trouble.linux.template_release.x86_64.so"
+linux.debug.arm64 = "res://bin/libtank_trouble.linux.template_debug.arm64.so"
+linux.release.arm64 = "res://bin/libtank_trouble.linux.template_release.arm64.so"
+windows.debug.x86_64 = "res://bin/libtank_trouble.windows.template_debug.x86_64.dll"
+windows.release.x86_64 = "res://bin/libtank_trouble.windows.template_release.x86_64.dll"
+macos.debug = "res://bin/libtank_trouble.macos.template_debug.framework"
+macos.release = "res://bin/libtank_trouble.macos.template_release.framework"
+web.debug.wasm32 = "res://bin/libtank_trouble.web.template_debug.wasm32.nothreads.wasm"
+web.release.wasm32 = "res://bin/libtank_trouble.web.template_release.wasm32.nothreads.wasm"

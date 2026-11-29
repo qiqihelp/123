@@ -1,0 +1,22 @@
+{
+  "enabled_classes": [
+    "Node2D",
+    "Engine",
+    "Input",
+    "InputEventKey",
+    "InputEventMouseButton",
+    "InputEventMouseMotion",
+    "InputEventScreenTouch",
+    "InputEventScreenDrag",
+    "ThemeDB",
+    "Font",
+    "AudioStreamPlayer",
+    "AudioStreamGenerator",
+    "AudioStreamGeneratorPlayback",
+    "SceneTree",
+    "Window",
+    "DisplayServer",
+    "OS",
+    "Time"
+  ]
+}

@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+import os
+from pathlib import Path
+
+# Allow overriding godot-cpp path via SCons argument `godot_cpp_dir=...` or env `GODOT_CPP_DIR`.
+default_gcpp = os.environ.get("GODOT_CPP_DIR", "godot-cpp")
+if not Path(default_gcpp).exists():
+    cache_candidate = Path.home() / ".cache" / "godot-tools" / "godot-cpp"
+    if cache_candidate.exists():
+        default_gcpp = str(cache_candidate)
+
+ARGUMENTS["build_profile"] = ARGUMENTS.get(
+    "build_profile",
+    str((Path(Dir("#").abspath) / "build_profile.json").as_posix()),
+)
+
+godot_cpp_sconstruct = Path(ARGUMENTS.get("godot_cpp_dir", default_gcpp)) / "SConstruct"
+if not godot_cpp_sconstruct.exists():
+    raise RuntimeError(
+        f"godot-cpp not found at '{godot_cpp_sconstruct.parent}'. "
+        "Clone https://github.com/godotengine/godot-cpp (branch godot-4.3-stable) into ./godot-cpp "
+        "or pass GODOT_CPP_DIR=/path/to/godot-cpp"
+    )
+
+env = SConscript(str(godot_cpp_sconstruct))
+
+scons_cache = os.environ.get("SCONS_CACHE", "")
+if scons_cache:
+    os.makedirs(scons_cache, exist_ok=True)
+    CacheDir(scons_cache)
+
+env.Append(CPPPATH=["src/"])
+
+# Statically link C++ runtime on Android so a single self-contained .so runs inside any Godot 4 APK
+# without needing libc++_shared.so packaged separately.
+if env["platform"] == "android":
+    env.Append(LINKFLAGS=["-static-libstdc++"])
+
+sources = Glob("src/sim/*.cpp") + Glob("src/gdext/*.cpp")
+
+if env["platform"] == "macos":
+    library = env.SharedLibrary(
+        "project/bin/libtank_trouble.{}.{}.framework/libtank_trouble.{}.{}".format(
+            env["platform"], env["target"], env["platform"], env["target"]
+        ),
+        source=sources,
+    )
+else:
+    library = env.SharedLibrary(
+        "project/bin/libtank_trouble{}{}".format(env["suffix"], env["SHLIBSUFFIX"]),
+        source=sources,
+    )
+
+Default(library)

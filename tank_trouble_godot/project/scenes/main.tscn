@@ -1,0 +1,7 @@
+[gd_scene format=3 uid="uid://tanktroublecppmain"]
+
+[node name="TankTroubleGame" type="TankTroubleGame"]
+target_score = 5
+default_mode = 0
+ai_difficulty = 1
+sound_enabled = true

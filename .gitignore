@@ -18,3 +18,11 @@ cmake-build-*/
 
 # Local build artefacts (playable copies of the CI output)
 dist/
+tank_trouble_godot/build/
+tank_trouble_godot/dist/
+tank_trouble_godot/project/bin/
+tank_trouble_godot/project/.godot/
+tank_trouble_godot/.sconsign.dblite
+tank_trouble_godot/src/**/*.os
+tank_trouble_godot/src/**/*.o
+
