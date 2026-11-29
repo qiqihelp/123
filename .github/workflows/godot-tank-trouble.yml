@@ -38,9 +38,10 @@ jobs:
         with:
           python-version: "3.11"
           cache: "pip"
+          cache-dependency-path: "tank_trouble_godot/requirements.txt"
 
       - name: Install SCons & Ninja (cached via pip)
-        run: pip install "scons>=4.7" ninja
+        run: pip install -r tank_trouble_godot/requirements.txt
 
       - name: Set up Java 17 (for APK keytool / jarsigner)
         uses: actions/setup-java@v4
@@ -75,11 +76,14 @@ jobs:
       - name: Install Android NDK if cache missed
         if: steps.cache-android-ndk.outputs.cache-hit != 'true'
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            --sdk_root="$ANDROID_HOME" \
-            "ndk;${ANDROID_NDK_VERSION}"
+          ANDROID_SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER=$(find "$ANDROID_SDK_DIR/cmdline-tools" -name sdkmanager -type f | head -n 1)
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$ANDROID_SDK_DIR/tools/bin/sdkmanager"
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_SDK_DIR" "ndk;${ANDROID_NDK_VERSION}" || true
           mkdir -p ~/.cache/tank-trouble-deps
-          cp -a "$ANDROID_HOME/ndk/${ANDROID_NDK_VERSION}" \
+          cp -a "$ANDROID_SDK_DIR/ndk/${ANDROID_NDK_VERSION}" \
             ~/.cache/tank-trouble-deps/android-ndk-${ANDROID_NDK_VERSION}
 
       # 3. Cache SCons compiler object cache (SCons CacheDir) + compiled godot-cpp static archives
@@ -171,7 +175,8 @@ jobs:
           GODOT_BIN="$HOME/.cache/tank-trouble-deps/godot-editor/Godot_v${GODOT_RELEASE_TAG}_linux.x86_64"
           mkdir -p dist/android dist/linux dist/so ~/.android ~/.config/godot
 
-          # Generate deterministic debug keystore if not present
+          # Generate deterministic debug keystore inside both ~/.android and tank_trouble_godot/.android
+          mkdir -p "$PWD/.android"
           if [ ! -f "$HOME/.android/debug.keystore" ]; then
             keytool -genkeypair -v \
               -keystore "$HOME/.android/debug.keystore" \
@@ -180,6 +185,7 @@ jobs:
               -storepass android -keypass android \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
+          cp -f "$HOME/.android/debug.keystore" "$PWD/.android/debug.keystore"
 
           # Initialize Godot editor settings once, then inject Android SDK, JDK 17 & Keystore paths
           "$GODOT_BIN" --headless --quit || true
