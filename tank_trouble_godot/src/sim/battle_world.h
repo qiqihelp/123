@@ -8,6 +8,25 @@
 
 namespace tank_trouble {
 
+struct TrajectoryPreview {
+    std::vector<Vec2> points;
+    int hit_tank_id = -1;
+    bool hits_enemy = false;
+    bool hits_self = false;
+    Vec2 hit_pos = {0.0f, 0.0f};
+};
+
+struct BotTelemetry {
+    int rays_scanned = 0;
+    int dodge_trajectories = 0;
+    int max_bounces = 0;
+    float danger_level = 0.0f;
+    bool lethal_solution_locked = false;
+    int locked_bounce_count = 0;
+    std::vector<Vec2> planned_shot_path;
+    std::vector<Vec2> planned_dodge_path;
+};
+
 struct LaserSightPreview {
     std::vector<Vec2> points;
     bool locks_target = false;
@@ -24,6 +43,7 @@ public:
 
     // Menu & match lifecycle
     void start_match(GameMode mode, int target_score, uint64_t seed = 0);
+    void start_online_match(int human_slots, bool include_laika, int target_score, uint64_t seed = 0);
     void return_to_menu();
     void toggle_pause();
     void force_next_round();
@@ -36,11 +56,32 @@ public:
     int ai_difficulty() const { return ai_difficulty_; }
 
     // Advance physics & AI by `dt` seconds.
-    // `inputs` holds up to 3 human control slots:
-    //   slot 0 = P1 (WASD/ESDF + Space/Q)
-    //   slot 1 = P2 (Arrows + M/Enter)
-    //   slot 2 = P3 (Mouse aim + Left/Right click)
+    // `inputs` holds up to 4 human/network control slots:
+    //   slot 0 = P1 (WASD/ESDF + Space/Q or Host)
+    //   slot 1 = P2 (Arrows + M/Enter or Client #1)
+    //   slot 2 = P3 (Mouse aim or Client #2)
+    //   slot 3 = P4 (Client #3)
     void step(float dt, const std::array<PlayerInput, 3> &inputs);
+    void step4(float dt, const std::array<PlayerInput, 4> &inputs);
+
+    // Password-Protected Assist Menu ("小凯很简单ks") & Super Auto-Battle Bot
+    bool try_unlock_assist(const std::string &password);
+    void lock_assist() { assist_ = AssistConfig{}; }
+    AssistConfig &assist_mut() { return assist_; }
+    const AssistConfig &assist() const { return assist_; }
+    void assist_grant_powerup(int tank_idx, PowerupKind kind);
+    void assist_spawn_crate_rain(int count = 4);
+    void assist_clear_hazards_except(int safe_tank_id);
+    TrajectoryPreview compute_ballistic_preview(const Tank &tank, int max_bounces = 7) const;
+    TrajectoryPreview trace_projectile_future(const Projectile &p, int max_bounces = 3, float max_dist = 520.0f) const;
+    PlayerInput compute_super_bot_input(Tank &bot, BotComputeTier tier, float dt);
+    const BotTelemetry &bot_telemetry() const { return bot_telemetry_; }
+    static const char *bot_tier_name(BotComputeTier tier);
+
+    // Network Snapshot Sync (Pure C++ binary protocol for Online / LAN UDP Multiplayer)
+    std::vector<uint8_t> serialize_net_snapshot(uint32_t seq) const;
+    bool apply_net_snapshot(const uint8_t *data, size_t len, uint32_t &out_seq);
+    void step_client_visuals(float dt);
 
     // Compute live laser sightline for tanks holding Laser or charging DeathRay
     LaserSightPreview compute_laser_preview(const Tank &tank) const;
@@ -107,6 +148,14 @@ private:
     int next_entity_id_ = 1;
     float crate_spawn_timer_ = 4.5f;
     float screen_shake_ = 0.0f;
+    int online_human_slots_ = 2;
+    bool online_include_laika_ = false;
+    uint32_t maze_revision_ = 1;
+
+    AssistConfig assist_{};
+    BotTelemetry bot_telemetry_{};
+    int bot_frame_counter_ = 0;
+    PlayerInput cached_bot_input_{};
 
     void setup_players_for_mode(GameMode mode);
     void start_new_round();

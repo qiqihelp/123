@@ -1,5 +1,6 @@
 #include "sim/battle_world.h"
 #include "sim/maze.h"
+#include "sim/net_protocol.h"
 #include "sim/synth_audio.h"
 
 #include <cmath>
@@ -189,6 +190,72 @@ void test_laika_ai_full_simulation() {
     }
 }
 
+
+void test_assist_unlock_and_network_protocol() {
+    BattleWorld world;
+    CHECK(!world.try_unlock_assist("wrong"));
+    CHECK(!world.assist().unlocked);
+    CHECK(world.try_unlock_assist("  小凯很简单ks  "));
+    CHECK(world.assist().unlocked);
+    world.assist_mut().god_mode = true;
+    world.assist_mut().infinite_ammo = true;
+    world.assist_mut().auto_battle_bot = true;
+    world.assist_mut().bot_tier = BotComputeTier::kUltra;
+    CHECK(world.assist().god_mode && world.assist().infinite_ammo && world.assist().auto_battle_bot);
+    world.lock_assist();
+    CHECK(!world.assist().unlocked && !world.assist().god_mode);
+
+    auto beacon = net_wire::make_beacon_packet("LAN room", kDefaultGamePort, 2, 4, true);
+    LanRoomBeacon room;
+    CHECK(net_wire::parse_beacon_packet(beacon.data(), beacon.size(), room));
+    CHECK(room.room_name == "LAN room" && room.game_port == kDefaultGamePort);
+    CHECK(room.cur_players == 2 && room.max_players == 4 && room.include_ai);
+    beacon[0] ^= 0x01;
+    CHECK(!net_wire::parse_beacon_packet(beacon.data(), beacon.size(), room));
+
+    PlayerInput sent; sent.throttle = 0.75f; sent.turn = -0.5f; sent.fire_pressed = true; sent.fire_held = true;
+    auto input_bytes = net_wire::make_client_input_packet(2, 99, 12345, sent);
+    uint8_t slot = 0; uint32_t seq = 0, client_ms = 0; PlayerInput got;
+    CHECK(net_wire::parse_client_input_packet(input_bytes.data(), input_bytes.size(), slot, seq, client_ms, got));
+    CHECK(slot == 2 && seq == 99 && client_ms == 12345);
+    CHECK(std::fabs(got.throttle - sent.throttle) < 1e-6f && std::fabs(got.turn - sent.turn) < 1e-6f);
+    CHECK(got.fire_pressed && got.fire_held);
+}
+
+void test_snapshot_round_trip_and_super_bot_safety() {
+    BattleWorld host, client;
+    host.start_online_match(4, false, 5, 7001);
+    client.start_online_match(4, false, 5, 7002);
+    std::array<PlayerInput,4> inputs{};
+    for (int i=0;i<40;++i) host.step4(0.025f, inputs);
+    auto bytes=host.serialize_net_snapshot(1234);
+    uint32_t seq=0;
+    CHECK(client.apply_net_snapshot(bytes.data(),bytes.size(),seq));
+    CHECK(seq==1234);
+    CHECK(client.tanks().size()==host.tanks().size());
+    for(size_t i=0;i<host.tanks().size();++i){
+        CHECK(std::fabs(client.tanks()[i].pos.x-host.tanks()[i].pos.x)<0.01f);
+        CHECK(std::fabs(client.tanks()[i].pos.y-host.tanks()[i].pos.y)<0.01f);
+    }
+
+    BattleWorld duel;
+    duel.set_ai_difficulty(2);
+    duel.start_match(GameMode::kSoloVsLaika, 1, 991122);
+    std::array<PlayerInput,4> frame{};
+    for(int i=0;i<4500 && duel.phase()!=GamePhase::kMatchOver;++i){
+        if(duel.phase()==GamePhase::kPlaying && !duel.tanks().empty() && duel.tanks()[0].alive){
+            auto &mutable_tanks=const_cast<std::vector<Tank>&>(duel.tanks());
+            frame[0]=duel.compute_super_bot_input(mutable_tanks[0],BotComputeTier::kBalanced,0.02f);
+        }
+        duel.step4(0.02f,frame);
+        frame={};
+    }
+    CHECK(duel.phase() == GamePhase::kMatchOver);
+    CHECK(duel.match_winner_id() == 0);
+    CHECK(duel.tanks()[0].self_kills == 0);
+    CHECK(duel.bot_telemetry().rays_scanned >= 0);
+}
+
 void test_synth_audio_generation() {
     SynthAudio synth(44100.0f);
     synth.trigger({SfxEvent::kFireStandard, 1.0f, 1.0f});
@@ -243,6 +310,8 @@ int main() {
     test_bullet_cap_and_ricochet();
     test_all_special_weapons_and_powerups();
     test_laika_ai_full_simulation();
+    test_assist_unlock_and_network_protocol();
+    test_snapshot_round_trip_and_super_bot_safety();
     test_synth_audio_generation();
     test_zero_gdscript_and_gdextension_so_abi();
 

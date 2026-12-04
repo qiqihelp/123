@@ -1,7 +1,7 @@
 # ECHOFALL · 回声之谷
 
 > 🎮 本仓库还收录了以下游戏项目：
-> - **《坦克动荡 C++》(Godot 4 GDExtension `.so`)**：100% 纯 C++ 编写（零 GDScript），支持 **Android arm64 APK** 与 **Linux x86_64**，由 GitHub Actions 自动缓存依赖并编译打包。源码在 [`tank_trouble_godot/`](tank_trouble_godot/)，[说明文档](tank_trouble_godot/README.md)。
+> - **《坦克动荡 C++》v2.0**（Godot 4 GDExtension `.so`）：100% 纯 C++（零 GDScript），支持 Android arm64 与 Linux x86_64，新增 UDP 在线 / 局域网对战、密码辅助控制中心和三档自动战斗机器人；由 GitHub Actions 自动构建打包。源码在 [`tank_trouble_godot/`](tank_trouble_godot/)，[说明文档](tank_trouble_godot/README.md)。
 > - **《数学之战》**：数字植物塔防，共 10 关。源码在 [`mathwar/`](mathwar/)，[玩法说明](mathwar/README.md)。
 > - **《火柴人：遗迹之战》**：原创 2.5D 战役，可手动操控角色、挥剑战斗并逐关解锁 8 名新角色。源码在 [`stickwar/`](stickwar/)，直接打开 `stickwar/index.html` 即可游玩。
 

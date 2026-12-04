@@ -1,6 +1,8 @@
 {
   "enabled_classes": [
     "Node2D",
+    "CanvasLayer",
+    "Control",
     "Engine",
     "Input",
     "InputEventKey",
@@ -10,6 +12,8 @@
     "InputEventScreenDrag",
     "ThemeDB",
     "Font",
+    "SystemFont",
+    "LineEdit",
     "AudioStreamPlayer",
     "AudioStreamGenerator",
     "AudioStreamGeneratorPlayback",
@@ -17,6 +21,9 @@
     "Window",
     "DisplayServer",
     "OS",
-    "Time"
+    "Time",
+    "PacketPeerUDP",
+    "UDPServer",
+    "IP"
   ]
 }

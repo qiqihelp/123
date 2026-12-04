@@ -2,13 +2,17 @@
 
 #include <godot_cpp/classes/display_server.hpp>
 #include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/canvas_layer.hpp>
+#include <godot_cpp/classes/ip.hpp>
+#include <godot_cpp/classes/os.hpp>
+#include <godot_cpp/classes/packet_peer_udp.hpp>
+#include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/classes/global_constants.hpp>
 #include <godot_cpp/classes/input.hpp>
 #include <godot_cpp/classes/input_event_key.hpp>
 #include <godot_cpp/classes/input_event_mouse_button.hpp>
 #include <godot_cpp/classes/input_event_screen_drag.hpp>
 #include <godot_cpp/classes/input_event_screen_touch.hpp>
-#include <godot_cpp/classes/os.hpp>
 #include <godot_cpp/classes/scene_tree.hpp>
 #include <godot_cpp/classes/theme_db.hpp>
 #include <godot_cpp/classes/viewport.hpp>
@@ -91,13 +95,20 @@ void TankTroubleGame::set_sound_enabled(bool p_enabled) { sound_enabled_ = p_ena
 bool TankTroubleGame::is_sound_enabled() const { return sound_enabled_; }
 
 void TankTroubleGame::start_game(int p_mode) {
-    int clamped = std::max(0, std::min(4, p_mode));
+    int clamped = std::max(0, std::min(5, p_mode));
     reset_touch_controls();
-    world_.start_match(static_cast<GameMode>(clamped), world_.target_score());
+    if (clamped == static_cast<int>(GameMode::kOnlineLanDuel) && net_role_ == NetRole::kHost) {
+        world_.start_online_match(net_host_human_slots_, net_host_include_ai_, world_.target_score());
+    } else if (clamped == static_cast<int>(GameMode::kOnlineLanDuel) && net_role_ == NetRole::kClient) {
+        world_.start_online_match(4, false, world_.target_score());
+    } else {
+        world_.start_match(static_cast<GameMode>(std::min(clamped, 4)), world_.target_score());
+    }
 }
 
 void TankTroubleGame::back_to_menu() {
     reset_touch_controls();
+    if (net_role_ != NetRole::kOffline) stop_networking();
     world_.return_to_menu();
 }
 
@@ -129,6 +140,8 @@ void TankTroubleGame::_ready() {
 
     set_process(true);
     set_process_input(true);
+    setup_cjk_font_and_inputs();
+    refresh_local_ip();
     setup_procedural_audio();
     queue_redraw();
 }
@@ -243,8 +256,8 @@ void TankTroubleGame::apply_touch_stick_to_tank(const TouchStick &stick, int tan
     }
 }
 
-std::array<PlayerInput, 3> TankTroubleGame::poll_player_inputs() const {
-    std::array<PlayerInput, 3> out{};
+std::array<PlayerInput, 4> TankTroubleGame::poll_player_inputs() const {
+    std::array<PlayerInput, 4> out{};
     Input *inp = Input::get_singleton();
     if (!inp) return out;
 
@@ -289,7 +302,17 @@ std::array<PlayerInput, 3> TankTroubleGame::poll_player_inputs() const {
 }
 
 bool TankTroubleGame::handle_pointer_tap_ui(Vec2 mp) {
+    if (assist_menu_open_) return handle_assist_menu_tap(mp);
+    if (net_lobby_open_) return handle_net_lobby_tap(mp);
     if (world_.phase() == GamePhase::kMenu) {
+        if (mp.y >= 615.0f && mp.y <= 660.0f) {
+            if (mp.x >= 350.0f && mp.x <= 630.0f) {
+                assist_menu_open_ = true; update_native_line_edits(); return true;
+            }
+            if (mp.x >= 640.0f && mp.x <= 930.0f) {
+                open_net_lobby(); return true;
+            }
+        }
         for (int i = 0; i < 5; ++i) {
             float cy = 240.0f + static_cast<float>(i) * 64.0f;
             if (mp.x >= 350.0f && mp.x <= 930.0f && mp.y >= cy - 26.0f && mp.y <= cy + 26.0f) {
@@ -343,8 +366,11 @@ bool TankTroubleGame::handle_pointer_tap_ui(Vec2 mp) {
         return true;
     }
 
-    // Top-right pause button & skip-maze button on HUD bar (for Android / Touch!)
+    // Top HUD controls: NEXT, Assist Menu, Pause.
     if (mp.y <= 74.0f) {
+        if (mp.x >= 88.0f && mp.x <= 142.0f) {
+            assist_menu_open_ = true; update_native_line_edits(); return true;
+        }
         if (mp.x >= BattleWorld::kDesignWidth - 88.0f) {
             world_.toggle_pause();
             return true;
@@ -456,6 +482,17 @@ void TankTroubleGame::_input(const Ref<InputEvent> &p_event) {
     Key kc = key->get_physical_keycode();
     if (kc == KEY_NONE) kc = key->get_keycode();
 
+    if (assist_menu_open_) {
+        if (kc == KEY_ESCAPE || kc == KEY_BACK) { assist_menu_open_ = false; update_native_line_edits(); }
+        else if ((kc == KEY_ENTER || kc == KEY_KP_ENTER) && !world_.assist().unlocked) submit_assist_password();
+        return;
+    }
+    if (net_lobby_open_) {
+        if (kc == KEY_ESCAPE || kc == KEY_BACK) { net_lobby_open_ = false; update_native_line_edits(); }
+        else if (kc == KEY_ENTER || kc == KEY_KP_ENTER) handle_net_lobby_tap({640.0f, 505.0f});
+        return;
+    }
+
     if (world_.phase() == GamePhase::kMenu) {
         if (kc == KEY_UP || kc == KEY_W) {
             menu_cursor_ = (menu_cursor_ + 4) % 5;
@@ -523,6 +560,7 @@ void TankTroubleGame::_process(double p_delta) {
         );
     }
 
+    update_native_line_edits();
     auto inputs = poll_player_inputs();
     inputs[0].fire_pressed = inputs[0].fire_held && !prev_p1_fire_;
     inputs[1].fire_pressed = inputs[1].fire_held && !prev_p2_fire_;
@@ -531,13 +569,44 @@ void TankTroubleGame::_process(double p_delta) {
     prev_p2_fire_ = inputs[1].fire_held;
     prev_p3_fire_ = inputs[2].fire_held;
 
-    world_.step(static_cast<float>(p_delta), inputs);
+    if (net_role_ != NetRole::kOffline || net_lobby_open_) {
+        pump_network(p_delta, inputs[0]);
+    }
+
+    if (assist_menu_open_ && pwd_line_edit_ != nullptr) {
+        String typed = pwd_line_edit_->get_text();
+        assist_pwd_buffer_ = typed.utf8().get_data();
+    }
+    if (net_lobby_open_ && ip_line_edit_ != nullptr) {
+        String typed = ip_line_edit_->get_text();
+        if (!typed.is_empty()) join_ip_input_ = typed.utf8().get_data();
+    }
+
+    if (net_role_ == NetRole::kHost && world_.phase() != GamePhase::kMenu) {
+        std::array<PlayerInput, 4> net_inputs{};
+        net_inputs[0] = inputs[0];
+        for (size_t i = 0; i < remote_peers_.size(); ++i) {
+            net_inputs[i + 1] = remote_peers_[i].active ? remote_peers_[i].latest_input : PlayerInput{};
+            net_inputs[i + 1].fire_pressed = remote_peers_[i].active && remote_peers_[i].pending_fire_press;
+            remote_peers_[i].pending_fire_press = false;
+        }
+        world_.step4(static_cast<float>(p_delta), net_inputs);
+    } else if (net_role_ == NetRole::kClient && client_connected_) {
+        world_.step_client_visuals(static_cast<float>(p_delta));
+    } else {
+        if (world_.assist().auto_battle_bot && world_.phase() == GamePhase::kPlaying && !world_.tanks().empty()) {
+            auto &tanks = const_cast<std::vector<Tank>&>(world_.tanks());
+            if (!tanks.empty() && tanks[0].alive) inputs[0] = world_.compute_super_bot_input(tanks[0], world_.assist().bot_tier, static_cast<float>(p_delta));
+        }
+        world_.step4(static_cast<float>(p_delta), inputs);
+    }
     pump_audio_buffer();
     queue_redraw();
 }
 
 void TankTroubleGame::_draw() {
-    Ref<Font> font = ThemeDB::get_singleton()->get_fallback_font();
+    Ref<Font> font = active_ui_font();
+    if (!font.is_valid()) font = ThemeDB::get_singleton()->get_fallback_font();
 
     Viewport *vp = get_viewport();
     if (vp && !Engine::get_singleton()->is_editor_hint()) {
@@ -562,6 +631,7 @@ void TankTroubleGame::_draw() {
     draw_maze_walls();
     draw_tanks_and_lasers();
     draw_projectiles();
+    draw_assist_esp_overlays(font);
     draw_particles_and_toasts(font);
 
     draw_set_transform(view_offset_, 0.0, Vector2(view_scale_, view_scale_));
@@ -583,6 +653,9 @@ void TankTroubleGame::_draw() {
             draw_pause_overlay(font);
         }
     }
+
+    if (net_lobby_open_) draw_net_lobby_overlay(font);
+    if (assist_menu_open_) draw_assist_menu_overlay(font);
 
     draw_set_transform(Vector2(0, 0), 0.0, Vector2(1, 1));
 }
@@ -956,6 +1029,10 @@ void TankTroubleGame::draw_top_hud(const Ref<Font> &font) {
     draw_string(font, Vector2(pause_btn.position.x, pause_btn.position.y + 30.0f),
                 String::utf8("II"), HORIZONTAL_ALIGNMENT_CENTER, pause_btn.size.x, 18,
                 Color(0.95f, 0.84f, 0.35f));
+    Rect2 assist_btn(88.0f, 14.0f, 54.0f, 48.0f);
+    draw_rect(assist_btn, Color(0.18f, 0.15f, 0.27f, 1.0f), true);
+    draw_rect(assist_btn, Color(0.52f, 0.40f, 0.72f, 1.0f), false, 1.2f);
+    draw_string(font, Vector2(assist_btn.position.x, assist_btn.position.y + 30.0f), String::utf8("辅"), HORIZONTAL_ALIGNMENT_CENTER, assist_btn.size.x, 16, Color(0.95f,0.9f,1.0f));
 
     const auto &tanks = world_.tanks();
     int n = static_cast<int>(tanks.size());
@@ -997,9 +1074,12 @@ void TankTroubleGame::draw_top_hud(const Ref<Font> &font) {
                     HORIZONTAL_ALIGNMENT_RIGHT, 52.0, 29, accent.lightened(0.25f));
     }
 
-    std::string bottom_hint = is_mobile_or_touch_
-        ? "ANDROID TOUCH: Drag Left Side to Steer Tank  |  Tap/Hold Right Side to FIRE!"
-        : "P1: WASD + Space/Q   |   P2: Arrows + M/Enter   |   P3: Mouse + Click   |   [R] Next Maze   [ESC] Pause";
+    std::string bottom_hint = (net_role_ == NetRole::kClient)
+        ? (client_connected_ ? "ONLINE · RTT " + std::to_string(net_ping_ms_) + " ms · SLOT " + std::to_string(client_assigned_slot_) : "ONLINE · " + net_status_msg_)
+        : (net_role_ == NetRole::kHost ? "LAN HOST · " + local_lan_ip_ + ":27182 · PLAYERS " + std::to_string(1 + static_cast<int>(std::count_if(remote_peers_.begin(), remote_peers_.end(), [](const RemoteClientPeer &p) { return p.active; })) + ((net_host_include_ai_ && net_host_human_slots_ < 4) ? 1 : 0)) :
+           (is_mobile_or_touch_
+            ? "ANDROID TOUCH: Drag Left Side to Steer Tank  |  Tap/Hold Right Side to FIRE!"
+            : "P1: WASD + Space/Q   |   P2: Arrows + M/Enter   |   P3: Mouse + Click   |   [R] Next Maze   [ESC] Pause"));
     draw_string(font, Vector2(0.0f, BattleWorld::kDesignHeight - 10.0f),
                 String::utf8(bottom_hint.c_str()),
                 HORIZONTAL_ALIGNMENT_CENTER, BattleWorld::kDesignWidth, 13,
@@ -1136,12 +1216,21 @@ void TankTroubleGame::draw_menu_overlay(const Ref<Font> &font) {
     draw_pill(Rect2(525.0f, 568.0f, 250.0f, 44.0f), pill2);
     draw_pill(Rect2(790.0f, 568.0f, 210.0f, 44.0f), pill3);
 
-    draw_string(font, Vector2(panel.position.x, 650.0f),
+    Rect2 assist_btn(350.0f, 620.0f, 280.0f, 38.0f);
+    draw_rect(assist_btn, Color(0.24f, 0.20f, 0.34f, 1.0f), true);
+    draw_rect(assist_btn, Color(0.56f, 0.42f, 0.78f, 1.0f), false, 1.5f);
+    draw_string(font, Vector2(assist_btn.position.x, assist_btn.position.y + 25.0f), String::utf8("辅助控制中心"), HORIZONTAL_ALIGNMENT_CENTER, assist_btn.size.x, 15, Color(0.95f,0.9f,1.0f));
+    Rect2 online_btn(650.0f, 620.0f, 280.0f, 38.0f);
+    draw_rect(online_btn, Color(0.14f, 0.28f, 0.34f, 1.0f), true);
+    draw_rect(online_btn, Color(0.32f, 0.68f, 0.74f, 1.0f), false, 1.5f);
+    draw_string(font, Vector2(online_btn.position.x, online_btn.position.y + 25.0f), String::utf8("在线 / 局域网房间"), HORIZONTAL_ALIGNMENT_CENTER, online_btn.size.x, 15, Color(0.88f,1.0f,1.0f));
+
+    draw_string(font, Vector2(panel.position.x, 678.0f),
                 String::utf8("TAP A MODE CARD  or  PRESS ENTER / SPACE TO LAUNCH BATTLE"),
-                HORIZONTAL_ALIGNMENT_CENTER, panel.size.x, 16,
+                HORIZONTAL_ALIGNMENT_CENTER, panel.size.x, 14,
                 Color(0.98f, 0.82f, 0.32f, 0.95f));
 
-    draw_string(font, Vector2(panel.position.x, 682.0f),
+    draw_string(font, Vector2(panel.position.x, 700.0f),
                 String::utf8("Weapons: Gatling · Scatter · Bounce Laser · Frag Bomb · Homing · WiFi RC · Mines · Death Ray · Shield · Turbo"),
                 HORIZONTAL_ALIGNMENT_CENTER, panel.size.x, 13,
                 Color(0.60f, 0.67f, 0.76f, 1.0f));
@@ -1176,6 +1265,434 @@ void TankTroubleGame::draw_pause_overlay(const Ref<Font> &font) {
                 String::utf8("MAIN MENU  [Q / M]"),
                 HORIZONTAL_ALIGNMENT_CENTER, menu_btn.size.x, 17,
                 Color(0.94f, 0.84f, 0.86f));
+}
+
+
+Ref<Font> TankTroubleGame::active_ui_font() const {
+    return cjk_font_.is_valid() ? Ref<Font>(cjk_font_) : Ref<Font>();
+}
+
+void TankTroubleGame::setup_cjk_font_and_inputs() {
+    cjk_font_.instantiate();
+    PackedStringArray names;
+    names.push_back("Noto Sans CJK SC");
+    names.push_back("Droid Sans Fallback");
+    names.push_back("WenQuanYi Micro Hei");
+    names.push_back("sans-serif");
+    cjk_font_->set_font_names(names);
+    cjk_font_->set_allow_system_fallback(true);
+
+    CanvasLayer *layer = memnew(CanvasLayer);
+    layer->set_name("NativeInputLayer");
+    add_child(layer);
+    pwd_line_edit_ = memnew(LineEdit);
+    pwd_line_edit_->set_name("AssistPasswordInput");
+    pwd_line_edit_->set_placeholder(String::utf8("输入密码：小凯很简单ks"));
+    pwd_line_edit_->set_virtual_keyboard_enabled(true);
+    pwd_line_edit_->add_theme_font_override("font", cjk_font_);
+    pwd_line_edit_->set_visible(false);
+    layer->add_child(pwd_line_edit_);
+    ip_line_edit_ = memnew(LineEdit);
+    ip_line_edit_->set_name("DirectIpInput");
+    ip_line_edit_->set_text(String(join_ip_input_.c_str()));
+    ip_line_edit_->set_placeholder("192.168.1.100:27182");
+    ip_line_edit_->set_virtual_keyboard_enabled(true);
+    ip_line_edit_->add_theme_font_override("font", cjk_font_);
+    ip_line_edit_->set_visible(false);
+    layer->add_child(ip_line_edit_);
+    update_native_line_edits();
+}
+
+void TankTroubleGame::update_native_line_edits() {
+    if (!get_viewport()) return;
+    Vector2 viewport_size = get_viewport()->get_visible_rect().size;
+    if (pwd_line_edit_) {
+        pwd_line_edit_->set_visible(assist_menu_open_ && !world_.assist().unlocked);
+        pwd_line_edit_->set_position(Vector2(view_offset_.x + 310.0f * view_scale_, view_offset_.y + 354.0f * view_scale_));
+        pwd_line_edit_->set_size(Vector2(490.0f * view_scale_, 44.0f * view_scale_));
+    }
+    if (ip_line_edit_) {
+        ip_line_edit_->set_visible(net_lobby_open_);
+        ip_line_edit_->set_position(Vector2(view_offset_.x + 378.0f * view_scale_, view_offset_.y + 350.0f * view_scale_));
+        ip_line_edit_->set_size(Vector2(std::min(500.0f * view_scale_, viewport_size.x - 40.0f), 42.0f * view_scale_));
+    }
+}
+
+void TankTroubleGame::refresh_local_ip() {
+    local_lan_ip_ = "127.0.0.1";
+    IP *ip = IP::get_singleton();
+    if (!ip) return;
+    PackedStringArray addresses = ip->get_local_addresses();
+    for (int i = 0; i < addresses.size(); ++i) {
+        std::string candidate = addresses[i].utf8().get_data();
+        if (candidate.find('.') != std::string::npos && candidate.rfind("127.", 0) != 0) {
+            local_lan_ip_ = candidate;
+            break;
+        }
+    }
+}
+
+void TankTroubleGame::open_net_lobby() {
+    net_lobby_open_ = true;
+    net_status_msg_ = "正在扫描局域网房间…";
+    if (net_socket_.is_null()) {
+        net_socket_.instantiate();
+        net_socket_->bind(0, "*");
+    }
+    if (beacon_socket_.is_null()) {
+        beacon_socket_.instantiate();
+        beacon_socket_->set_broadcast_enabled(true);
+        if (beacon_socket_->bind(tank_trouble::kDefaultBeaconPort, "*") != OK) {
+            beacon_socket_.unref();
+            beacon_socket_.instantiate();
+            beacon_socket_->set_broadcast_enabled(true);
+            beacon_socket_->bind(0, "*");
+        }
+    }
+    refresh_local_ip();
+    update_native_line_edits();
+}
+
+void TankTroubleGame::stop_networking() {
+    if (net_socket_.is_valid()) net_socket_->close();
+    if (beacon_socket_.is_valid()) beacon_socket_->close();
+    net_socket_.unref();
+    beacon_socket_.unref();
+    net_role_ = NetRole::kOffline;
+    client_connected_ = false;
+    net_lobby_open_ = false;
+    for (auto &peer : remote_peers_) peer = RemoteClientPeer{};
+    update_native_line_edits();
+}
+
+bool TankTroubleGame::start_hosting_room() {
+    stop_networking();
+    net_socket_.instantiate();
+    if (net_socket_->bind(net_game_port_, "*") != OK) {
+        net_status_msg_ = "主机端口绑定失败，请检查端口 27182 是否被占用";
+        net_lobby_open_ = true;
+        return false;
+    }
+    beacon_socket_.instantiate();
+    beacon_socket_->set_broadcast_enabled(true);
+    beacon_socket_->bind(0, "*");
+    refresh_local_ip();
+    net_role_ = NetRole::kHost;
+    net_lobby_open_ = false;
+    world_.start_online_match(net_host_human_slots_, net_host_include_ai_, world_.target_score());
+    net_status_msg_ = "房间已创建：" + local_lan_ip_ + ":27182 · 等待玩家加入";
+    net_beacon_timer_ = 0.0;
+    update_native_line_edits();
+    return true;
+}
+
+bool TankTroubleGame::start_joining_room(const std::string &host_ip, uint16_t port) {
+    stop_networking();
+    net_socket_.instantiate();
+    if (net_socket_->bind(0, "*") != OK || net_socket_->set_dest_address(String(host_ip.c_str()), port) != OK) {
+        net_status_msg_ = "无法连接此地址，请检查 IP 与端口";
+        net_lobby_open_ = true;
+        return false;
+    }
+    connected_host_ip_ = host_ip;
+    connected_host_port_ = port;
+    net_role_ = NetRole::kClient;
+    client_connected_ = false;
+    net_join_retry_timer_ = 0.0;
+    net_status_msg_ = "正在请求加入 " + host_ip + ":" + std::to_string(port);
+    net_lobby_open_ = false;
+    world_.start_online_match(4, false, world_.target_score());
+    update_native_line_edits();
+    return true;
+}
+
+void TankTroubleGame::pump_network(double dt, const PlayerInput &local_p1_in) {
+    net_beacon_timer_ += dt;
+    net_snapshot_timer_ += dt;
+    net_join_retry_timer_ += dt;
+    const uint32_t now_ms = static_cast<uint32_t>(ui_pulse_time_ * 1000.0);
+    if (net_role_ == NetRole::kHost && beacon_socket_.is_valid() && net_beacon_timer_ >= 1.0) {
+        net_beacon_timer_ = 0.0;
+        uint8_t count = static_cast<uint8_t>(1 + ((net_host_include_ai_ && net_host_human_slots_ < 4) ? 1 : 0));
+        for (const auto &p : remote_peers_) if (p.active) ++count;
+        uint8_t max_players = static_cast<uint8_t>(std::min(4, net_host_human_slots_ + ((net_host_include_ai_ && net_host_human_slots_ < 4) ? 1 : 0)));
+        auto beacon = tank_trouble::net_wire::make_beacon_packet("坦克动荡房间", net_game_port_, count, max_players, net_host_include_ai_);
+        PackedByteArray pkt; pkt.resize(static_cast<int64_t>(beacon.size()));
+        for (size_t i = 0; i < beacon.size(); ++i) pkt.set(static_cast<int64_t>(i), beacon[i]);
+        beacon_socket_->set_dest_address("255.255.255.255", tank_trouble::kDefaultBeaconPort);
+        beacon_socket_->put_packet(pkt);
+    }
+    if (net_role_ == NetRole::kClient && !client_connected_ && net_socket_.is_valid() && net_join_retry_timer_ >= 1.0) {
+        net_join_retry_timer_ = 0.0;
+        auto req = tank_trouble::net_wire::make_join_request("玩家");
+        PackedByteArray pkt; pkt.resize(static_cast<int64_t>(req.size()));
+        for (size_t i = 0; i < req.size(); ++i) pkt.set(static_cast<int64_t>(i), req[i]);
+        net_socket_->put_packet(pkt);
+    }
+    if (net_role_ == NetRole::kClient && client_connected_ && net_socket_.is_valid()) {
+        auto bytes = tank_trouble::net_wire::make_client_input_packet(client_assigned_slot_, net_tx_seq_++, now_ms, local_p1_in);
+        PackedByteArray pkt; pkt.resize(static_cast<int64_t>(bytes.size()));
+        for (size_t i = 0; i < bytes.size(); ++i) pkt.set(static_cast<int64_t>(i), bytes[i]);
+        net_socket_->put_packet(pkt);
+    }
+    if (net_role_ == NetRole::kHost && net_socket_.is_valid()) {
+        for (auto &peer : remote_peers_) {
+            if (peer.active && ui_pulse_time_ - peer.last_recv_time > 10.0) peer = RemoteClientPeer{};
+        }
+    }
+    if (net_role_ == NetRole::kClient && client_connected_ && ui_pulse_time_ - net_last_snapshot_time_ > 8.0) {
+        client_connected_ = false;
+        net_status_msg_ = "连接中断，正在重新连接…";
+        net_join_retry_timer_ = 1.0;
+    }
+    if (net_role_ == NetRole::kHost && net_socket_.is_valid() && net_snapshot_timer_ >= (1.0 / 30.0)) {
+        net_snapshot_timer_ = 0.0;
+        for (auto &peer : remote_peers_) {
+            if (!peer.active) continue;
+            auto raw = world_.serialize_net_snapshot(net_tx_seq_++);
+            auto bytes = tank_trouble::net_wire::wrap_world_snapshot_packet(peer.last_client_ms, raw);
+            PackedByteArray pkt; pkt.resize(static_cast<int64_t>(bytes.size()));
+            for (size_t i = 0; i < bytes.size(); ++i) pkt.set(static_cast<int64_t>(i), bytes[i]);
+            net_socket_->set_dest_address(String(peer.ip.c_str()), peer.port);
+            net_socket_->put_packet(pkt);
+        }
+    }
+
+    if (net_socket_.is_valid()) {
+        while (net_socket_->get_available_packet_count() > 0) {
+            PackedByteArray pkt = net_socket_->get_packet();
+            if (pkt.size() < 5) continue;
+            const uint8_t *data = pkt.ptr(); size_t len = static_cast<size_t>(pkt.size());
+            uint32_t magic = tank_trouble::net_wire::read_u32(data);
+            if (magic != tank_trouble::kNetProtocolMagic) continue;
+            auto type = static_cast<tank_trouble::NetPacketType>(data[4]);
+            std::string peer_ip = net_socket_->get_packet_ip().utf8().get_data();
+            uint16_t peer_port = static_cast<uint16_t>(net_socket_->get_packet_port());
+            if (net_role_ == NetRole::kHost && type == tank_trouble::NetPacketType::kJoinRequest) {
+                int slot = -1;
+                int max_remote = std::max(1, net_host_human_slots_ - 1);
+                for (size_t i = 0; i < remote_peers_.size() && static_cast<int>(i) < max_remote; ++i) if (!remote_peers_[i].active) { slot = static_cast<int>(i) + 1; break; }
+                if (slot < 0) continue;
+                auto &peer = remote_peers_[static_cast<size_t>(slot - 1)];
+                peer.active = true; peer.ip = peer_ip; peer.port = peer_port; peer.slot = static_cast<uint8_t>(slot); peer.last_recv_time = ui_pulse_time_;
+                auto response = tank_trouble::net_wire::make_join_accept(static_cast<uint8_t>(slot));
+                PackedByteArray out; out.resize(static_cast<int64_t>(response.size()));
+                for (size_t i = 0; i < response.size(); ++i) out.set(static_cast<int64_t>(i), response[i]);
+                net_socket_->set_dest_address(String(peer_ip.c_str()), peer_port); net_socket_->put_packet(out);
+                net_status_msg_ = "玩家加入：" + peer_ip;
+            } else if (net_role_ == NetRole::kHost && type == tank_trouble::NetPacketType::kClientInput) {
+                uint8_t slot; uint32_t seq, client_ms; PlayerInput input;
+                if (!tank_trouble::net_wire::parse_client_input_packet(data, len, slot, seq, client_ms, input) || slot < 1 || slot > 3) continue;
+                auto &peer = remote_peers_[slot - 1];
+                if (!peer.active || peer.ip != peer_ip || peer.port != peer_port || seq <= peer.last_seq) continue;
+                peer.last_seq = seq; peer.last_client_ms = client_ms; peer.last_recv_time = ui_pulse_time_;
+                peer.latest_input = input; peer.pending_fire_press = input.fire_pressed;
+            } else if (net_role_ == NetRole::kClient && type == tank_trouble::NetPacketType::kJoinAccept && len >= 6) {
+                client_assigned_slot_ = data[5]; client_connected_ = true; net_last_snapshot_time_ = ui_pulse_time_; net_status_msg_ = "已连接房间 · 玩家槽位 " + std::to_string(client_assigned_slot_);
+            } else if (net_role_ == NetRole::kClient && type == tank_trouble::NetPacketType::kWorldSnapshot) {
+                uint32_t echoed; const uint8_t *snap; size_t snap_len;
+                if (tank_trouble::net_wire::unwrap_world_snapshot_packet(data, len, echoed, snap, snap_len)) {
+                    uint32_t seq = 0;
+                    if (world_.apply_net_snapshot(snap, snap_len, seq)) {
+                        net_rx_snapshot_seq_ = seq;
+                        net_last_snapshot_time_ = ui_pulse_time_;
+                        net_ping_ms_ = static_cast<int>(now_ms - echoed);
+                    }
+                }
+            }
+        }
+    }
+    if (beacon_socket_.is_valid()) {
+        while (beacon_socket_->get_available_packet_count() > 0) {
+            PackedByteArray pkt = beacon_socket_->get_packet();
+            tank_trouble::LanRoomBeacon room;
+            if (!tank_trouble::net_wire::parse_beacon_packet(pkt.ptr(), static_cast<size_t>(pkt.size()), room)) continue;
+            room.host_ip = beacon_socket_->get_packet_ip().utf8().get_data();
+            room.last_seen_sec = ui_pulse_time_;
+            bool found = false;
+            for (auto &old : discovered_rooms_) if (old.host_ip == room.host_ip && old.game_port == room.game_port) { old = room; found = true; break; }
+            if (!found) discovered_rooms_.push_back(room);
+        }
+    }
+    discovered_rooms_.erase(std::remove_if(discovered_rooms_.begin(), discovered_rooms_.end(), [&](const auto &r) { return ui_pulse_time_ - r.last_seen_sec > 4.0; }), discovered_rooms_.end());
+}
+
+void TankTroubleGame::submit_assist_password() {
+    if (pwd_line_edit_) assist_pwd_buffer_ = pwd_line_edit_->get_text().utf8().get_data();
+    if (world_.try_unlock_assist(assist_pwd_buffer_)) {
+        assist_feedback_msg_ = "解锁成功：全部辅助功能与自动战斗机器人已开放";
+        assist_feedback_err_ = false;
+        assist_pwd_buffer_.clear();
+        if (pwd_line_edit_) pwd_line_edit_->clear();
+    } else {
+        assist_feedback_msg_ = "密码不正确，请重试";
+        assist_feedback_err_ = true;
+    }
+}
+
+bool TankTroubleGame::handle_assist_menu_tap(Vec2 dp) {
+    if (!assist_menu_open_) return false;
+    if (dp.x >= 920 && dp.x <= 1050 && dp.y <= 130) { assist_menu_open_ = false; update_native_line_edits(); return true; }
+    if (!world_.assist().unlocked) {
+        if (dp.x > 820 && dp.x < 990 && dp.y > 345 && dp.y < 405) {
+            String clip = DisplayServer::get_singleton()->clipboard_get();
+            if (pwd_line_edit_) pwd_line_edit_->set_text(clip);
+            assist_pwd_buffer_ = clip.utf8().get_data(); return true;
+        }
+        if (dp.x > 820 && dp.x < 990 && dp.y > 410 && dp.y < 470) { submit_assist_password(); return true; }
+        static const char *keys[] = {"小", "凯", "很", "简", "单", "k", "s", "坦", "克", "x", "清空"};
+        for (int i = 0; i < 11; ++i) {
+            float x = 294.0f + (i % 6) * 116.0f, y = 492.0f + (i / 6) * 58.0f;
+            if (dp.x >= x && dp.x <= x + 100 && dp.y >= y && dp.y <= y + 46) {
+                if (i == 10) assist_pwd_buffer_.clear(); else assist_pwd_buffer_ += keys[i];
+                if (pwd_line_edit_) pwd_line_edit_->set_text(String(assist_pwd_buffer_.c_str()));
+                return true;
+            }
+        }
+        return true;
+    }
+    if (dp.y >= 620 && dp.x >= 290 && dp.x <= 990) {
+        int tier = std::max(0, std::min(2, static_cast<int>((dp.x - 290.0f) / 230.0f)));
+        world_.assist_mut().bot_tier = static_cast<tank_trouble::BotComputeTier>(tier);
+        return true;
+    }
+    if (dp.y >= 550 && dp.y < 590 && dp.x >= 285 && dp.x <= 1005) {
+        int kind = std::max(0, std::min(9, static_cast<int>((dp.x - 285.0f) / 72.0f)));
+        world_.assist_grant_powerup(0, static_cast<PowerupKind>(kind)); return true;
+    }
+    if (dp.y >= 590 && dp.y < 615 && dp.x >= 770) { world_.assist_clear_hazards_except(0); return true; }
+    if (dp.y >= 590 && dp.y < 615 && dp.x >= 600) { world_.assist_spawn_crate_rain(8); return true; }
+    struct Toggle { const char *name; bool tank_trouble::AssistConfig::*field; };
+    static const Toggle toggles[] = {
+        {"弹道预览", &tank_trouble::AssistConfig::trajectory_sightline}, {"子弹威胁ESP", &tank_trouble::AssistConfig::bullet_threat_esp},
+        {"地雷透视", &tank_trouble::AssistConfig::stealth_mine_esp}, {"无敌", &tank_trouble::AssistConfig::god_mode},
+        {"无限弹药", &tank_trouble::AssistConfig::infinite_ammo}, {"极速连射", &tank_trouble::AssistConfig::rapid_fire},
+        {"超级跳弹", &tank_trouble::AssistConfig::super_ricochet}, {"子弹磁吸", &tank_trouble::AssistConfig::bullet_magnet},
+        {"道具磁吸", &tank_trouble::AssistConfig::crate_magnet}, {"极速移动", &tank_trouble::AssistConfig::speed_hack},
+        {"子弹时间", &tank_trouble::AssistConfig::matrix_bullet_time}, {"自动近防", &tank_trouble::AssistConfig::auto_point_defense},
+        {"自动战斗机器人", &tank_trouble::AssistConfig::auto_battle_bot}
+    };
+    for (int i = 0; i < 13; ++i) {
+        float x = 290.0f + (i % 3) * 245.0f, y = 220.0f + (i / 3) * 58.0f;
+        if (dp.x >= x && dp.x <= x + 220 && dp.y >= y && dp.y <= y + 44) {
+            bool &v = world_.assist_mut().*(toggles[i].field); v = !v; return true;
+        }
+    }
+    return true;
+}
+
+bool TankTroubleGame::handle_net_lobby_tap(Vec2 dp) {
+    if (!net_lobby_open_) return false;
+    if (dp.x >= 900 && dp.x <= 1000 && dp.y >= 130 && dp.y <= 178) { assist_menu_open_ = true; update_native_line_edits(); return true; }
+    if (dp.x >= 990 && dp.x <= 1080 && dp.y <= 120) { net_lobby_open_ = false; update_native_line_edits(); return true; }
+    if (dp.y >= 420 && dp.y <= 480 && dp.x >= 900 && dp.x <= 1000) {
+        String clip = DisplayServer::get_singleton()->clipboard_get();
+        if (ip_line_edit_) ip_line_edit_->set_text(clip);
+        join_ip_input_ = clip.utf8().get_data(); return true;
+    }
+    if (dp.y >= 480 && dp.y <= 525 && dp.x >= 400 && dp.x <= 880) {
+        std::string text = join_ip_input_;
+        auto colon = text.find(':');
+        std::string host = colon == std::string::npos ? text : text.substr(0, colon);
+        int port = tank_trouble::kDefaultGamePort;
+        if (colon != std::string::npos) {
+            port = 0;
+            const std::string port_text = text.substr(colon + 1);
+            for (char ch : port_text) {
+                if (ch < '0' || ch > '9') { port = 0; break; }
+                port = std::min(65535, port * 10 + static_cast<int>(ch - '0'));
+            }
+            if (port <= 0) port = tank_trouble::kDefaultGamePort;
+        }
+        return start_joining_room(host, static_cast<uint16_t>(std::max(1, std::min(65535, port))));
+    }
+    if (dp.y >= 530 && dp.y <= 575 && dp.x >= 400 && dp.x <= 625) { net_host_human_slots_ = (net_host_human_slots_ % 4) + 1; if (net_host_human_slots_ < 2) net_host_human_slots_ = 2; return true; }
+    if (dp.y >= 530 && dp.y <= 575 && dp.x >= 640 && dp.x <= 880) { net_host_include_ai_ = !net_host_include_ai_; return true; }
+    if (dp.y >= 580 && dp.y <= 640 && dp.x >= 430 && dp.x <= 850) return start_hosting_room();
+    if (dp.y >= 185 && dp.y <= 410 && dp.x >= 330 && dp.x <= 950) {
+        int index = static_cast<int>((dp.y - 185.0f) / 58.0f);
+        if (index >= 0 && index < 3 && static_cast<size_t>(index) < discovered_rooms_.size()) {
+            const auto &r = discovered_rooms_[static_cast<size_t>(index)];
+            return start_joining_room(r.host_ip, r.game_port);
+        }
+    }
+    return true;
+}
+
+void TankTroubleGame::draw_net_lobby_overlay(const Ref<Font> &font) {
+    draw_rect(Rect2(0, 0, 1280, 760), Color(0.02f, 0.03f, 0.05f, 0.88f), true);
+    Rect2 panel(220, 70, 840, 620); draw_rect(panel, Color(0.09f,0.12f,0.17f,0.98f), true); draw_rect(panel, Color(0.35f,0.55f,0.75f,1), false, 2);
+    if (!font.is_valid()) return;
+    draw_string(font, Vector2(220,125), String::utf8("在线 / 局域网对战"), HORIZONTAL_ALIGNMENT_CENTER, 840, 32, Color(0.95f,0.8f,0.25f));
+    draw_string(font, Vector2(250,160), String::utf8(("本机地址：" + local_lan_ip_ + " · UDP 27182 · 自动发现").c_str()), HORIZONTAL_ALIGNMENT_LEFT, 630, 16, Color(0.7f,0.82f,0.94f));
+    draw_rect(Rect2(900,132,100,42),Color(0.22f,0.18f,0.32f,1),true);draw_string(font,Vector2(900,160),String::utf8("辅助"),HORIZONTAL_ALIGNMENT_CENTER,100,16,Color(0.96f,0.9f,1));
+    draw_string(font, Vector2(300,190), String::utf8("可加入房间（点击即加入）"), HORIZONTAL_ALIGNMENT_LEFT, 650, 18, Color(0.9f,0.92f,0.96f));
+    for (size_t i=0; i<discovered_rooms_.size() && i<3; ++i) {
+        float y=205.0f+58.0f*static_cast<float>(i); Rect2 row(300,y,680,48); draw_rect(row,Color(0.14f,0.2f,0.28f,1),true); draw_rect(row,Color(0.3f,0.43f,0.58f,1),false,1);
+        const auto &r=discovered_rooms_[i]; std::string label=r.room_name+"  ·  "+r.host_ip+":"+std::to_string(r.game_port)+"  ·  "+std::to_string(r.cur_players)+"/"+std::to_string(r.max_players);
+        draw_string(font,Vector2(320,y+30),String::utf8(label.c_str()),HORIZONTAL_ALIGNMENT_LEFT,640,16,Color(0.9f,0.95f,1));
+    }
+    draw_string(font,Vector2(300,450),String::utf8("手动输入 IP:端口（支持粘贴）"),HORIZONTAL_ALIGNMENT_LEFT,650,18,Color(0.9f,0.92f,0.96f));
+    draw_rect(Rect2(390,420,500,48),Color(0.12f,0.16f,0.22f,1),true); draw_rect(Rect2(390,420,500,48),Color(0.42f,0.55f,0.7f,1),false,1.5);
+    draw_rect(Rect2(900,420,100,48),Color(0.2f,0.28f,0.36f,1),true);draw_string(font,Vector2(900,449),String::utf8("粘贴"),HORIZONTAL_ALIGNMENT_CENTER,100,15,Color(1,1,1));
+    draw_rect(Rect2(400,480,480,45),Color(0.18f,0.32f,0.45f,1),true);
+    draw_string(font,Vector2(400,510),String::utf8("连接此地址"),HORIZONTAL_ALIGNMENT_CENTER,480,17,Color(1,1,1));
+    draw_rect(Rect2(400,530,220,42),Color(0.16f,0.2f,0.26f,1),true);
+    draw_string(font,Vector2(400,557),String::utf8(("玩家人数："+std::to_string(net_host_human_slots_)+"（点按调整）").c_str()),HORIZONTAL_ALIGNMENT_CENTER,220,15,Color(0.9f,0.94f,1));
+    draw_rect(Rect2(640,530,240,42),Color(0.16f,0.2f,0.26f,1),true);
+    draw_string(font,Vector2(640,557),String::utf8((std::string("补充莱卡 AI：")+(net_host_include_ai_?"开启":"关闭")).c_str()),HORIZONTAL_ALIGNMENT_CENTER,240,15,Color(0.95f,0.88f,0.55f));
+    draw_rect(Rect2(400,580,480,52),Color(0.22f,0.36f,0.27f,1),true); draw_string(font,Vector2(400,614),String::utf8("创建房间（最多 4 位玩家）"),HORIZONTAL_ALIGNMENT_CENTER,480,18,Color(0.85f,1,0.86f));
+    draw_string(font,Vector2(270,665),String::utf8(net_status_msg_.c_str()),HORIZONTAL_ALIGNMENT_LEFT,740,16,Color(0.76f,0.86f,0.95f));
+    draw_string(font,Vector2(1000,100),String::utf8("关闭"),HORIZONTAL_ALIGNMENT_CENTER,70,20,Color(1,0.8f,0.4f));
+}
+
+void TankTroubleGame::draw_assist_esp_overlays(const Ref<Font> &) {
+    const auto &cfg=world_.assist();
+    if (cfg.trajectory_sightline) for (const Tank &t : world_.tanks()) if (t.alive && t.id==0) {
+        auto path=world_.compute_ballistic_preview(t,7);
+        for(size_t i=1;i<path.points.size();++i) draw_dashed_line(to_gd_vec(path.points[i-1]),to_gd_vec(path.points[i]),Color(0.25f,1.0f,0.55f,0.8f),2.2f,6.0f,true,true);
+    }
+    if (cfg.bullet_threat_esp) for (const Projectile &p:world_.projectiles()) if(p.alive) {
+        auto path=world_.trace_projectile_future(p,4,520.0f);
+        for(size_t i=1;i<path.points.size();++i) draw_dashed_line(to_gd_vec(path.points[i-1]),to_gd_vec(path.points[i]),Color(1.0f,0.16f,0.12f,0.72f),2.0f,5.0f,true,true);
+    }
+    if (cfg.stealth_mine_esp) for(const Mine &m:world_.mines()) if(m.alive) {
+        draw_circle(to_gd_vec(m.pos),m.blast_radius,Color(1.0f,0.15f,0.15f,0.10f)); draw_arc(to_gd_vec(m.pos),m.blast_radius,0,tank_trouble::kTwoPi,32,Color(1.0f,0.25f,0.2f,0.75f),2,true);
+    }
+    if (cfg.auto_battle_bot) {
+        const auto &tele=world_.bot_telemetry();
+        for(size_t i=1;i<tele.planned_shot_path.size();++i) draw_line(to_gd_vec(tele.planned_shot_path[i-1]),to_gd_vec(tele.planned_shot_path[i]),Color(0.95f,0.82f,0.18f,0.9f),2.4f,true);
+        for(size_t i=1;i<tele.planned_dodge_path.size();++i) draw_dashed_line(to_gd_vec(tele.planned_dodge_path[i-1]),to_gd_vec(tele.planned_dodge_path[i]),Color(0.2f,0.85f,1.0f,0.8f),2.0f,5.0f,true,true);
+    }
+}
+
+void TankTroubleGame::draw_assist_menu_overlay(const Ref<Font> &font) {
+    draw_rect(Rect2(0,0,1280,760),Color(0.015f,0.02f,0.04f,0.93f),true);
+    Rect2 panel(220,70,840,620); draw_rect(panel,Color(0.08f,0.12f,0.17f,0.99f),true); draw_rect(panel,Color(0.48f,0.68f,0.82f,1),false,2);
+    if(!font.is_valid())return;
+    draw_string(font,Vector2(220,120),String::utf8("辅助控制中心"),HORIZONTAL_ALIGNMENT_CENTER,840,30,Color(0.98f,0.8f,0.26f));
+    draw_string(font,Vector2(950,103),String::utf8("关闭"),HORIZONTAL_ALIGNMENT_CENTER,80,18,Color(0.9f,0.92f,0.96f));
+    if(!world_.assist().unlocked){
+        draw_string(font,Vector2(250,190),String::utf8("密码锁定 · 使用系统输入法、剪贴板或下方字符键盘"),HORIZONTAL_ALIGNMENT_CENTER,780,18,Color(0.84f,0.89f,0.96f));
+        draw_rect(Rect2(820,345,170,60),Color(0.16f,0.32f,0.45f,1),true); draw_string(font,Vector2(820,383),String::utf8("粘贴剪贴板"),HORIZONTAL_ALIGNMENT_CENTER,170,17,Color(1,1,1));
+        draw_rect(Rect2(820,410,170,60),Color(0.26f,0.42f,0.25f,1),true); draw_string(font,Vector2(820,448),String::utf8("解锁"),HORIZONTAL_ALIGNMENT_CENTER,170,18,Color(1,1,1));
+        draw_string(font,Vector2(300,455),String::utf8(assist_feedback_msg_.c_str()),HORIZONTAL_ALIGNMENT_LEFT,500,16,assist_feedback_err_?Color(1,0.35f,0.3f):Color(0.56f,0.88f,0.68f));
+        const char *keys[]={"小","凯","很","简","单","k","s","坦","克","x","清空"};
+        for(int i=0;i<11;++i){float x=294+(i%6)*116,y=492+(i/6)*58;Rect2 b(x,y,100,46);draw_rect(b,Color(0.17f,0.21f,0.28f,1),true);draw_rect(b,Color(0.34f,0.42f,0.52f,1),false,1);draw_string(font,Vector2(x,y+30),String::utf8(keys[i]),HORIZONTAL_ALIGNMENT_CENTER,100,17,Color(0.94f,0.96f,1));}
+        if(!assist_pwd_buffer_.empty())draw_string(font,Vector2(300,335),String::utf8(("已输入："+assist_pwd_buffer_).c_str()),HORIZONTAL_ALIGNMENT_LEFT,480,17,Color(0.9f,0.94f,1));
+        return;
+    }
+    const char *labels[]={"弹道预览","子弹威胁ESP","地雷透视","无敌","无限弹药","极速连射","超级跳弹","子弹磁吸","道具磁吸","极速移动","子弹时间","自动近防","自动战斗机器人"};
+    const bool values[]={world_.assist().trajectory_sightline,world_.assist().bullet_threat_esp,world_.assist().stealth_mine_esp,world_.assist().god_mode,world_.assist().infinite_ammo,world_.assist().rapid_fire,world_.assist().super_ricochet,world_.assist().bullet_magnet,world_.assist().crate_magnet,world_.assist().speed_hack,world_.assist().matrix_bullet_time,world_.assist().auto_point_defense,world_.assist().auto_battle_bot};
+    for(int i=0;i<13;++i){float x=290+(i%3)*245,y=220+(i/3)*58;Rect2 b(x,y,220,44);draw_rect(b,values[i]?Color(0.13f,0.36f,0.28f,1):Color(0.15f,0.18f,0.23f,1),true);draw_rect(b,Color(0.35f,0.47f,0.56f,1),false,1);draw_string(font,Vector2(x,y+29),String::utf8((std::string(values[i]?"✓ ":"○ ")+labels[i]).c_str()),HORIZONTAL_ALIGNMENT_CENTER,220,16,Color(0.95f,0.97f,1));}
+    static const char *weapons[]={"机枪","散弹","激光","炸弹","追踪","遥控","地雷","死光","护盾","涡轮"};
+    for(int i=0;i<10;++i){float x=285+i*72;Rect2 b(x,550,68,34);draw_rect(b,Color(0.23f,0.25f,0.30f,1),true);draw_rect(b,Color(0.42f,0.46f,0.52f,1),false,1);draw_string(font,Vector2(x,573),String::utf8(weapons[i]),HORIZONTAL_ALIGNMENT_CENTER,68,13,Color(0.96f,0.95f,0.91f));}
+    draw_rect(Rect2(600,590,160,24),Color(0.2f,0.34f,0.22f,1),true);draw_string(font,Vector2(600,608),String::utf8("空投补给"),HORIZONTAL_ALIGNMENT_CENTER,160,13,Color(0.9f,1,0.9f));
+    draw_rect(Rect2(770,590,230,24),Color(0.4f,0.19f,0.16f,1),true);draw_string(font,Vector2(770,608),String::utf8("清除危险（保留安全区）"),HORIZONTAL_ALIGNMENT_CENTER,230,13,Color(1,0.9f,0.85f));
+    const char *tiers[]={"省电轻算档","均衡高帧档","旗舰神算档"};
+    for(int i=0;i<3;++i){float x=290+i*235;bool sel=static_cast<int>(world_.assist().bot_tier)==i;draw_rect(Rect2(x,620,220,42),sel?Color(0.26f,0.42f,0.61f,1):Color(0.15f,0.18f,0.24f,1),true);draw_string(font,Vector2(x,647),String::utf8(tiers[i]),HORIZONTAL_ALIGNMENT_CENTER,220,15,Color(1,1,1));}
+    const auto &tele=world_.bot_telemetry(); std::string info="机器人遥测：扫描 "+std::to_string(tele.rays_scanned)+" 射线 · 威胁 "+std::to_string(tele.dodge_trajectories)+" · 命中解锁 "+(tele.lethal_solution_locked?"是":"否");
+    draw_string(font,Vector2(290,680),String::utf8(info.c_str()),HORIZONTAL_ALIGNMENT_LEFT,740,14,Color(0.72f,0.84f,0.94f));
 }
 
 } // namespace godot

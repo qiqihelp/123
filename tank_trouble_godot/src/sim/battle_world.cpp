@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace tank_trouble {
 
@@ -86,8 +87,24 @@ const char *BattleWorld::mode_name(GameMode m) {
         case GameMode::kChaos3P:       return "3P KEYBOARD + MOUSE";
         case GameMode::kSquadWithAi:   return "2P + LAIKA (3-WAY)";
         case GameMode::kFourTankChaos: return "4-TANK MAYHEM (1P + 3 AI)";
+        case GameMode::kOnlineLanDuel: return "ONLINE / LAN MULTIPLAYER";
     }
     return "BATTLE";
+}
+
+const char *BattleWorld::bot_tier_name(BotComputeTier tier) {
+    switch (tier) {
+        case BotComputeTier::kEco:      return "档位1 · 省电轻算档 (低配手机 20Hz)";
+        case BotComputeTier::kBalanced: return "档位2 · 均衡高帧档 (主流手机 30Hz)";
+        case BotComputeTier::kUltra:    return "档位3 · 旗舰神算档 (满帧60Hz 7跳死角推演)";
+    }
+    return "均衡档";
+}
+
+void BattleWorld::start_online_match(int human_slots, bool include_laika, int target_score, uint64_t seed) {
+    online_human_slots_ = std::max(2, std::min(4, human_slots));
+    online_include_laika_ = include_laika && (online_human_slots_ < 4);
+    start_match(GameMode::kOnlineLanDuel, target_score, seed);
 }
 
 void BattleWorld::start_match(GameMode mode, int target_score, uint64_t seed) {
@@ -180,6 +197,20 @@ void BattleWorld::setup_players_for_mode(GameMode mode) {
             make_tank(2, "BELKA AI",  kBlue,  kBlueDk,  true,  3);
             make_tank(3, "STRELKA AI",kGreen, kGreenDk, true,  3);
             break;
+        case GameMode::kOnlineLanDuel: {
+            const Rgba colors[4] = {kRed, kBlue, kGreen, kGold};
+            const Rgba darks[4]  = {kRedDk, kBlueDk, kGreenDk, kGoldDk};
+            const char *names[4] = {"P1 HOST", "P2 CLIENT", "P3 CLIENT", "P4 CLIENT"};
+            int n_hum = std::max(2, std::min(4, online_human_slots_));
+            for (int i = 0; i < n_hum; ++i) {
+                make_tank(i, names[i], colors[i], darks[i], false, i);
+            }
+            if (online_include_laika_ && static_cast<int>(tanks_.size()) < 4) {
+                int ai_id = static_cast<int>(tanks_.size());
+                make_tank(ai_id, "LAIKA AI", kGold, kGoldDk, true, 3);
+            }
+            break;
+        }
     }
 }
 
@@ -219,6 +250,7 @@ void BattleWorld::start_new_round() {
     };
 
     maze_.generate(cols, rows, cell_sz, origin, rng_);
+    ++maze_revision_;
 
     // Choose maximally separated spawn cells for all tanks
     std::vector<std::pair<int, int>> chosen_cells;
@@ -288,6 +320,14 @@ void BattleWorld::start_new_round() {
 }
 
 void BattleWorld::step(float dt, const std::array<PlayerInput, 3> &inputs) {
+    std::array<PlayerInput, 4> in4{};
+    in4[0] = inputs[0];
+    in4[1] = inputs[1];
+    in4[2] = inputs[2];
+    step4(dt, in4);
+}
+
+void BattleWorld::step4(float dt, const std::array<PlayerInput, 4> &inputs) {
     dt = clampf(dt, 0.0f, 0.05f);
 
     if (screen_shake_ > 0.0f) {
@@ -304,7 +344,7 @@ void BattleWorld::step(float dt, const std::array<PlayerInput, 3> &inputs) {
         phase_timer_ -= dt;
         // Let players rotate turrets slightly or rev treads during countdown
         for (Tank &t : tanks_) {
-            if (!t.is_ai && t.control_scheme >= 0 && t.control_scheme < 3) {
+            if (!t.is_ai && t.control_scheme >= 0 && t.control_scheme < 4) {
                 const PlayerInput &in = inputs[static_cast<size_t>(t.control_scheme)];
                 if (in.use_mouse_aim) {
                     Vec2 d = in.mouse_world - t.pos;
@@ -364,22 +404,54 @@ void BattleWorld::step(float dt, const std::array<PlayerInput, 3> &inputs) {
         return;
     }
 
+    // Matrix Bullet-Time Assist: slows enemies and projectiles while P1 moves at 100% full speed!
+    float world_dt = (assist_.unlocked && assist_.matrix_bullet_time) ? (dt * 0.52f) : dt;
+
+    // Auto Point-Defense Assist: auto-deploys energy shield if a lethal bullet gets within 42px of P1!
+    if (assist_.unlocked && assist_.auto_point_defense && !tanks_.empty() && tanks_[0].alive && !tanks_[0].has_shield) {
+        for (const Projectile &p : projectiles_) {
+            if (!p.alive) continue;
+            if (p.owner_id == tanks_[0].id && p.bounce_count == 0 && p.self_hit_grace > 0.0f) continue;
+            if ((p.pos - tanks_[0].pos).length() <= tanks_[0].radius + p.radius + 28.0f) {
+                tanks_[0].has_shield = true;
+                tanks_[0].shield_timer = 2.5f;
+                push_toast(tanks_[0].pos + Vec2{0.0f, -26.0f}, "AUTO SHIELD!", {0.25f, 0.96f, 1.0f, 1.0f});
+                break;
+            }
+        }
+    }
+
+    // Crate Magnet Assist: pulls all active crates smoothly toward P1!
+    if (assist_.unlocked && assist_.crate_magnet && !tanks_.empty() && tanks_[0].alive) {
+        for (PowerupCrate &c : crates_) {
+            if (!c.active) continue;
+            Vec2 to_p1 = tanks_[0].pos - c.pos;
+            float d = to_p1.length();
+            if (d > 4.0f) {
+                c.pos += (to_p1 / d) * std::min(d, 420.0f * dt);
+            }
+        }
+    }
+
     // GamePhase::kPlaying
     for (Tank &t : tanks_) {
         if (!t.alive) continue;
         PlayerInput in;
-        if (t.is_ai) {
-            in = compute_ai_input(t, dt);
-        } else if (t.control_scheme >= 0 && t.control_scheme < 3) {
+        float tank_dt = (t.id == 0) ? dt : world_dt;
+        if (t.id == 0 && assist_.unlocked && assist_.auto_battle_bot) {
+            in = compute_super_bot_input(t, assist_.bot_tier, dt);
+        } else if (t.is_ai) {
+            in = compute_ai_input(t, tank_dt);
+        } else if (t.control_scheme >= 0 && t.control_scheme < 4) {
             in = inputs[static_cast<size_t>(t.control_scheme)];
         }
-        update_tank(t, in, dt);
+        update_tank(t, in, tank_dt);
     }
 
     resolve_tank_vs_tank_collisions();
-    update_projectiles(dt);
-    update_mines(dt);
-    update_crates(dt);
+    update_projectiles(world_dt);
+    update_mines(world_dt);
+    update_crates(world_dt);
     check_round_end_condition(dt);
 }
 
@@ -432,6 +504,9 @@ void BattleWorld::update_tank(Tank &tank, const PlayerInput &input, float dt) {
     }
 
     float speed_mult = (tank.overdrive_timer > 0.0f) ? 1.38f : 1.0f;
+    if (tank.id == 0 && assist_.unlocked && assist_.speed_hack) {
+        speed_mult *= 1.72f;
+    }
     if (tank.charging_death_ray) {
         speed_mult *= 0.35f; // Heavy beam charge slows chassis
     }
@@ -493,14 +568,17 @@ void BattleWorld::update_tank(Tank &tank, const PlayerInput &input, float dt) {
 void BattleWorld::handle_tank_fire(Tank &tank, const PlayerInput &input, float dt) {
     // Handle DeathRay charge-up
     if (tank.charging_death_ray) {
-        tank.death_ray_charge += dt;
+        float ch_rate = (tank.id == 0 && assist_.unlocked && assist_.rapid_fire) ? 4.0f : 1.0f;
+        tank.death_ray_charge += dt * ch_rate;
         if (tank.death_ray_charge >= 0.52f) {
             tank.charging_death_ray = false;
             tank.death_ray_charge = 0.0f;
             fire_death_ray(tank);
-            tank.special_ammo -= 1;
-            if (tank.special_ammo <= 0) {
-                tank.weapon = WeaponType::kStandard;
+            if (!(tank.id == 0 && assist_.unlocked && assist_.infinite_ammo)) {
+                tank.special_ammo -= 1;
+                if (tank.special_ammo <= 0) {
+                    tank.weapon = WeaponType::kStandard;
+                }
             }
         }
         return;
@@ -519,8 +597,10 @@ void BattleWorld::handle_tank_fire(Tank &tank, const PlayerInput &input, float d
         tank.active_frag_shell_id = -1;
     }
 
+    bool p1_assist = (tank.id == 0 && assist_.unlocked);
     bool wants_fire = input.fire_pressed ||
-                      (tank.weapon == WeaponType::kGatling && input.fire_held);
+                      (tank.weapon == WeaponType::kGatling && input.fire_held) ||
+                      (p1_assist && assist_.rapid_fire && input.fire_held);
     if (!wants_fire || tank.fire_cooldown > 0.0f) {
         return;
     }
@@ -531,6 +611,9 @@ void BattleWorld::handle_tank_fire(Tank &tank, const PlayerInput &input, float d
     Vec2 muzzle = tank.pos + aim_dir * barrel_len;
 
     auto consume_special = [&]() {
+        if (p1_assist && assist_.infinite_ammo) {
+            return;
+        }
         tank.special_ammo -= 1;
         if (tank.special_ammo <= 0) {
             tank.weapon = WeaponType::kStandard;
@@ -540,7 +623,7 @@ void BattleWorld::handle_tank_fire(Tank &tank, const PlayerInput &input, float d
 
     switch (tank.weapon) {
         case WeaponType::kStandard: {
-            if (tank.active_standard_bullets >= kMaxStandardBullets) {
+            if (!(p1_assist && assist_.infinite_ammo) && tank.active_standard_bullets >= kMaxStandardBullets) {
                 return;
             }
             Projectile p;
@@ -548,20 +631,22 @@ void BattleWorld::handle_tank_fire(Tank &tank, const PlayerInput &input, float d
             p.owner_id = tank.id;
             p.kind = ProjectileKind::kStandardBullet;
             p.radius = 4.2f;
+            float b_spd = (p1_assist && assist_.super_ricochet) ? (kStandardBulletSpeed * 1.32f) : kStandardBulletSpeed;
+            int b_cnt = (p1_assist && assist_.super_ricochet) ? (kStandardBulletBounces * 2) : kStandardBulletBounces;
 
             // If tank nose is jammed against a wall, reflect immediately so bullet bounces back (classic self-kill trap!)
             Maze::RayHit muzzle_check = maze_.cast_circle_segment(tank.pos, muzzle, p.radius);
             if (muzzle_check.hit) {
                 p.pos = muzzle_check.point + muzzle_check.normal * 0.8f;
                 Vec2 refl = aim_dir - muzzle_check.normal * (2.0f * aim_dir.dot(muzzle_check.normal));
-                p.vel = refl.normalized() * kStandardBulletSpeed;
-                p.bounces_left = kStandardBulletBounces - 1;
+                p.vel = refl.normalized() * b_spd;
+                p.bounces_left = b_cnt - 1;
                 p.bounce_count = 1;
                 p.self_hit_grace = 0.0f; // Bounced off wall right in front of you — lethal!
             } else {
                 p.pos = muzzle;
-                p.vel = aim_dir * kStandardBulletSpeed;
-                p.bounces_left = kStandardBulletBounces;
+                p.vel = aim_dir * b_spd;
+                p.bounces_left = b_cnt;
                 p.bounce_count = 0;
                 p.self_hit_grace = 0.12f;
             }
@@ -571,7 +656,7 @@ void BattleWorld::handle_tank_fire(Tank &tank, const PlayerInput &input, float d
             projectiles_.push_back(p);
 
             tank.active_standard_bullets += 1;
-            tank.fire_cooldown = 0.18f;
+            tank.fire_cooldown = (p1_assist && assist_.rapid_fire) ? 0.045f : 0.18f;
             tank.recoil_offset = 4.5f;
             tank.muzzle_flash = 1.0f;
             emit_sfx(SfxEvent::kFireStandard, rng_.range_float(0.95f, 1.06f), 0.85f);
@@ -1034,6 +1119,31 @@ void BattleWorld::update_projectiles(float dt) {
             continue;
         }
 
+        // Bullet Magnet Assist: P1's standard/gatling/shotgun rounds subtly curve toward living enemies in LOS!
+        if (assist_.unlocked && assist_.bullet_magnet && p.owner_id == 0 &&
+            (p.kind == ProjectileKind::kStandardBullet || p.kind == ProjectileKind::kGatlingBullet ||
+             p.kind == ProjectileKind::kShotgunPellet)) {
+            const Tank *best_e = nullptr;
+            float best_d = 260.0f;
+            for (const Tank &t : tanks_) {
+                if (!t.alive || t.id == 0) continue;
+                float d = (t.pos - p.pos).length();
+                if (d < best_d && maze_.has_line_of_sight(p.pos, t.pos, 2.0f)) {
+                    best_d = d;
+                    best_e = &t;
+                }
+            }
+            if (best_e) {
+                float cur_ang = std::atan2(p.vel.y, p.vel.x);
+                float des_ang = std::atan2(best_e->pos.y - p.pos.y, best_e->pos.x - p.pos.x);
+                float diff = wrap_angle(des_ang - cur_ang);
+                if (std::fabs(diff) < 1.05f) {
+                    cur_ang = wrap_angle(cur_ang + clampf(diff, -3.6f * dt, 3.6f * dt));
+                    p.vel = Vec2::from_angle(cur_ang) * p.vel.length();
+                }
+            }
+        }
+
         // Homing missile target tracking (Tank Trouble 2: dynamically locks nearest tank, smoke matches target color!)
         if (p.kind == ProjectileKind::kHomingMissile && p.self_hit_grace <= 0.0f) {
             int nearest_id = -1;
@@ -1412,6 +1522,12 @@ void BattleWorld::check_round_end_condition(float dt) {
 bool BattleWorld::damage_tank(Tank &victim, int attacker_id, Vec2 hit_dir, const char * /*cause_tag*/, int bounce_count) {
     if (!victim.alive) return false;
 
+    if (victim.id == 0 && assist_.unlocked && assist_.god_mode) {
+        spawn_explosion(victim.pos, {1.0f, 0.88f, 0.25f, 1.0f}, 12, 0.65f);
+        emit_sfx(SfxEvent::kShieldBreak, 1.35f, 0.65f);
+        return false;
+    }
+
     if (victim.has_shield) {
         victim.has_shield = false;
         victim.shield_timer = 0.0f;
@@ -1789,6 +1905,1109 @@ PlayerInput BattleWorld::compute_ai_input(Tank &ai, float dt) {
     }
 
     return out;
+}
+
+// ============================================================================
+// Password-Protected Assist Menu ("小凯很简单ks") & Super Auto-Battle Bot
+// ============================================================================
+
+bool BattleWorld::try_unlock_assist(const std::string &password) {
+    // Strip leading/trailing ASCII whitespace or newlines pasted from clipboard
+    size_t first = 0;
+    while (first < password.size() &&
+           (password[first] == ' ' || password[first] == '\t' ||
+            password[first] == '\r' || password[first] == '\n')) {
+        ++first;
+    }
+    size_t last = password.size();
+    while (last > first &&
+           (password[last - 1] == ' ' || password[last - 1] == '\t' ||
+            password[last - 1] == '\r' || password[last - 1] == '\n')) {
+        --last;
+    }
+    std::string trimmed = password.substr(first, last - first);
+    if (trimmed == kAssistUnlockPassword) {
+        assist_.unlocked = true;
+        emit_sfx(SfxEvent::kRoundWin, 1.25f, 0.95f);
+        return true;
+    }
+    emit_sfx(SfxEvent::kShieldBreak, 0.72f, 0.75f);
+    return false;
+}
+
+void BattleWorld::assist_grant_powerup(int tank_idx, PowerupKind kind) {
+    if (!assist_.unlocked) return;
+    if (tank_idx < 0 || static_cast<size_t>(tank_idx) >= tanks_.size()) return;
+    Tank &t = tanks_[static_cast<size_t>(tank_idx)];
+    switch (kind) {
+        case PowerupKind::kGatling:       t.weapon = WeaponType::kGatling; t.special_ammo = 36; break;
+        case PowerupKind::kShotgun:       t.weapon = WeaponType::kShotgun; t.special_ammo = 4; break;
+        case PowerupKind::kLaser:         t.weapon = WeaponType::kLaser; t.special_ammo = 5; break;
+        case PowerupKind::kFragBomb:      t.weapon = WeaponType::kFragBomb; t.special_ammo = 4; break;
+        case PowerupKind::kHomingMissile: t.weapon = WeaponType::kHomingMissile; t.special_ammo = 4; break;
+        case PowerupKind::kRcMissile:     t.weapon = WeaponType::kRcMissile; t.special_ammo = 2; break;
+        case PowerupKind::kMineLayer:     t.weapon = WeaponType::kMineLayer; t.special_ammo = 5; break;
+        case PowerupKind::kDeathRay:      t.weapon = WeaponType::kDeathRay; t.special_ammo = 3; break;
+        case PowerupKind::kShield:        t.has_shield = true; t.shield_timer = 12.0f; break;
+        case PowerupKind::kOverdrive:     t.overdrive_timer = 12.0f; break;
+    }
+    emit_sfx(SfxEvent::kPickup, 1.15f, 0.9f);
+    if (t.alive) {
+        push_toast(t.pos + Vec2{0.0f, -26.0f}, powerup_name(kind), {0.35f, 1.0f, 0.65f, 1.0f});
+    }
+}
+
+void BattleWorld::assist_spawn_crate_rain(int count) {
+    if (!assist_.unlocked) return;
+    int n = std::max(1, std::min(12, count));
+    for (int i = 0; i < n; ++i) {
+        spawn_random_crate();
+    }
+    emit_sfx(SfxEvent::kPickup, 1.3f, 0.85f);
+}
+
+void BattleWorld::assist_clear_hazards_except(int safe_tank_id) {
+    if (!assist_.unlocked) return;
+    for (Projectile &p : projectiles_) {
+        if (p.owner_id != safe_tank_id) {
+            p.alive = false;
+        }
+    }
+    for (Mine &m : mines_) {
+        if (m.owner_id != safe_tank_id) {
+            m.alive = false;
+        }
+    }
+    emit_sfx(SfxEvent::kShieldBreak, 1.2f, 0.8f);
+}
+
+TrajectoryPreview BattleWorld::compute_ballistic_preview(const Tank &tank, int max_bounces) const {
+    TrajectoryPreview prev;
+    if (!tank.alive) return prev;
+
+    if (tank.weapon == WeaponType::kLaser || tank.weapon == WeaponType::kDeathRay || tank.charging_death_ray) {
+        LaserSightPreview lp = compute_laser_preview(tank);
+        prev.points = lp.points;
+        prev.hits_enemy = lp.locks_target;
+        prev.hit_pos = lp.target_hit_pos;
+        return prev;
+    }
+
+    Vec2 dir = Vec2::from_angle(tank.turret_angle);
+    float rad = (tank.weapon == WeaponType::kFragBomb) ? 6.0f : 4.2f;
+    Vec2 muzzle = tank.pos + dir * (tank.radius + 7.5f);
+    Maze::RayHit mc = maze_.cast_circle_segment(tank.pos, muzzle, rad);
+
+    Vec2 cur = muzzle;
+    int start_seg = 0;
+    if (mc.hit) {
+        cur = mc.point + mc.normal * 0.8f;
+        dir = (dir - mc.normal * (2.0f * dir.dot(mc.normal))).normalized();
+        start_seg = 1;
+    }
+    prev.points.push_back(cur);
+
+    float rem = 1550.0f;
+    for (int seg = start_seg; seg <= max_bounces && rem > 2.0f; ++seg) {
+        Vec2 target = cur + dir * rem;
+        Maze::RayHit wh = maze_.cast_circle_segment(cur, target, rad);
+        Vec2 seg_end = wh.hit ? wh.point : target;
+
+        int hit_id = -1;
+        float best_t = 2.0f;
+        for (const Tank &other : tanks_) {
+            if (!other.alive) continue;
+            if (seg == 0 && other.id == tank.id) continue;
+            float th = 2.0f;
+            if (ray_hits_circle(cur, seg_end, other.pos, other.radius + rad * 0.8f, th) && th < best_t) {
+                best_t = th;
+                hit_id = other.id;
+            }
+        }
+
+        if (hit_id != -1) {
+            Vec2 hp = cur + (seg_end - cur) * best_t;
+            prev.points.push_back(hp);
+            prev.hit_tank_id = hit_id;
+            prev.hits_self = (hit_id == tank.id);
+            prev.hits_enemy = (hit_id != tank.id);
+            prev.hit_pos = hp;
+            break;
+        }
+
+        prev.points.push_back(seg_end);
+        if (!wh.hit) break;
+        rem -= (seg_end - cur).length();
+        dir = (dir - wh.normal * (2.0f * dir.dot(wh.normal))).normalized();
+        cur = seg_end + wh.normal * 0.6f;
+    }
+    return prev;
+}
+
+TrajectoryPreview BattleWorld::trace_projectile_future(const Projectile &p, int max_bounces, float max_dist) const {
+    TrajectoryPreview prev;
+    if (!p.alive) return prev;
+    float spd = p.vel.length();
+    if (spd < 1e-3f) return prev;
+
+    Vec2 cur = p.pos;
+    Vec2 dir = p.vel / spd;
+    prev.points.push_back(cur);
+
+    float rem = std::min(max_dist, spd * p.lifetime);
+    int allowed = std::min(max_bounces, p.bounces_left);
+    for (int seg = 0; seg <= allowed && rem > 2.0f; ++seg) {
+        Vec2 target = cur + dir * rem;
+        Maze::RayHit wh = maze_.cast_circle_segment(cur, target, p.radius);
+        Vec2 seg_end = wh.hit ? wh.point : target;
+
+        int hit_id = -1;
+        float best_t = 2.0f;
+        for (const Tank &t : tanks_) {
+            if (!t.alive) continue;
+            if (seg == 0 && p.bounce_count == 0 && p.self_hit_grace > 0.0f && t.id == p.owner_id) continue;
+            float th = 2.0f;
+            if (ray_hits_circle(cur, seg_end, t.pos, t.radius + p.radius * 0.85f, th) && th < best_t) {
+                best_t = th;
+                hit_id = t.id;
+            }
+        }
+        if (hit_id != -1) {
+            Vec2 hp = cur + (seg_end - cur) * best_t;
+            prev.points.push_back(hp);
+            prev.hit_tank_id = hit_id;
+            prev.hit_pos = hp;
+            break;
+        }
+        prev.points.push_back(seg_end);
+        if (!wh.hit) break;
+        rem -= (seg_end - cur).length();
+        dir = (dir - wh.normal * (2.0f * dir.dot(wh.normal))).normalized();
+        cur = seg_end + wh.normal * 0.6f;
+    }
+    return prev;
+}
+
+PlayerInput BattleWorld::compute_super_bot_input(Tank &bot, BotComputeTier tier, float dt) {
+    ++bot_frame_counter_;
+
+    // Tier-specific hardware budget configuration ("按照手机配置三个计算档位")
+    int frame_stride = 1;
+    int angle_samples = 40;
+    int max_bounces = 4;
+    int dodge_candidates = 13;
+    float lookahead_sec = 0.85f;
+    int sim_steps = 12;
+
+    switch (tier) {
+        case BotComputeTier::kEco:
+            frame_stride = 3;      // 20Hz compute on entry-level phones
+            angle_samples = 24;
+            max_bounces = 2;
+            dodge_candidates = 7;
+            lookahead_sec = 0.50f;
+            sim_steps = 7;
+            break;
+        case BotComputeTier::kBalanced:
+            frame_stride = 2;      // 30Hz compute on mainstream phones
+            angle_samples = 56;
+            max_bounces = 4;
+            dodge_candidates = 15;
+            lookahead_sec = 0.92f;
+            sim_steps = 13;
+            break;
+        case BotComputeTier::kUltra:
+            frame_stride = 1;      // Full 60Hz flagship solver + 7-bounce lethal bank-shot refinement!
+            angle_samples = 128;
+            max_bounces = 7;
+            dodge_candidates = 25;
+            lookahead_sec = 1.45f;
+            sim_steps = 20;
+            break;
+    }
+
+    // Immediate frame-accurate overrides that never wait for stride:
+    // 1) Remote-Controlled WiFi Missile guidance around maze corners!
+    if (bot.active_rc_missile_id != -1) {
+        for (const Projectile &p : projectiles_) {
+            if (p.alive && p.id == bot.active_rc_missile_id) {
+                PlayerInput rc_in{};
+                const Tank *best_e = nullptr;
+                float best_d = 1e9f;
+                for (const Tank &t : tanks_) {
+                    if (!t.alive || t.id == bot.id) continue;
+                    float d = (t.pos - p.pos).length();
+                    if (d < best_d) { best_d = d; best_e = &t; }
+                }
+                if (best_e) {
+                    Vec2 goal = maze_.has_line_of_sight(p.pos, best_e->pos, 3.0f)
+                                    ? (best_e->pos + best_e->vel * 0.16f)
+                                    : maze_.next_path_waypoint(p.pos, best_e->pos);
+                    float diff = wrap_angle(std::atan2(goal.y - p.pos.y, goal.x - p.pos.x) -
+                                            std::atan2(p.vel.y, p.vel.x));
+                    rc_in.turn = clampf(diff * 4.5f, -1.0f, 1.0f);
+                }
+                return rc_in;
+            }
+        }
+    }
+
+    // 2) Exact 12-ray Frag Bomb shrapnel airburst solver: detonate the exact frame a shrapnel ray hits an enemy safely!
+    if (bot.active_frag_shell_id != -1) {
+        for (const Projectile &p : projectiles_) {
+            if (p.alive && p.id == bot.active_frag_shell_id) {
+                float self_dist = (p.pos - bot.pos).length();
+                bool safe_for_self = (self_dist > 115.0f || !maze_.has_line_of_sight(p.pos, bot.pos, 2.0f)) ||
+                                     bot.has_shield || (bot.id == 0 && assist_.unlocked && assist_.god_mode);
+                if (safe_for_self) {
+                    int enemy_rays = 0;
+                    for (int k = 0; k < 12; ++k) {
+                        Vec2 sdir = Vec2::from_angle((static_cast<float>(k) / 12.0f) * kTwoPi);
+                        int hid = -1;
+                        if (simulate_ricochet_hit(p.pos + sdir * 4.0f, sdir, bot.id, 270.0f, 1, hid)) {
+                            ++enemy_rays;
+                        }
+                    }
+                    if (enemy_rays >= 1) {
+                        PlayerInput det_in = cached_bot_input_;
+                        det_in.fire_pressed = true;
+                        return det_in;
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    if (frame_stride > 1 && (bot_frame_counter_ % frame_stride) != 0) {
+        PlayerInput reuse = cached_bot_input_;
+        reuse.fire_pressed = false; // Don't double-toggle frag on skipped frames
+        return reuse;
+    }
+
+    bot_telemetry_ = BotTelemetry{};
+    bot_telemetry_.max_bounces = max_bounces;
+
+    // Locate living enemies
+    const Tank *nearest_enemy = nullptr;
+    float nearest_enemy_dist = 1e9f;
+    for (const Tank &t : tanks_) {
+        if (!t.alive || t.id == bot.id) continue;
+        float d = (t.pos - bot.pos).length();
+        if (d < nearest_enemy_dist) {
+            nearest_enemy_dist = d;
+            nearest_enemy = &t;
+        }
+    }
+    if (!nearest_enemy) {
+        cached_bot_input_ = PlayerInput{};
+        return cached_bot_input_;
+    }
+
+    // ========================================================================
+    // Phase A: Spatio-Temporal Bouncing Projectile Future Simulation (VO Dodge)
+    // Unlike Laika AI (which only checks straight lines within 220px), the Super
+    // Bot simulates EVERY active projectile bouncing off walls forward in time!
+    // ========================================================================
+    struct SimBullet {
+        Vec2 pos;
+        Vec2 vel;
+        float radius;
+        int bounces_left;
+        int bounce_count;
+        int owner_id;
+        float grace;
+        float life;
+    };
+    std::vector<SimBullet> sim_bullets;
+    sim_bullets.reserve(projectiles_.size());
+    for (const Projectile &p : projectiles_) {
+        if (!p.alive) continue;
+        sim_bullets.push_back({p.pos, p.vel, p.radius, p.bounces_left, p.bounce_count,
+                               p.owner_id, p.self_hit_grace, p.lifetime});
+    }
+
+    // Pre-bake projectile positions at each future time slice [1..sim_steps]
+    float step_dt = lookahead_sec / static_cast<float>(sim_steps);
+    std::vector<std::vector<Vec2>> bullet_timeline(static_cast<size_t>(sim_steps));
+    std::vector<std::vector<float>> bullet_radii(static_cast<size_t>(sim_steps));
+    for (int s = 0; s < sim_steps; ++s) {
+        bullet_timeline[static_cast<size_t>(s)].reserve(sim_bullets.size());
+        bullet_radii[static_cast<size_t>(s)].reserve(sim_bullets.size());
+        for (SimBullet &sb : sim_bullets) {
+            if (sb.life <= 0.0f) continue;
+            sb.life -= step_dt;
+            sb.grace = std::max(0.0f, sb.grace - step_dt);
+            Vec2 nxt = sb.pos + sb.vel * step_dt;
+            Maze::RayHit wh = maze_.cast_circle_segment(sb.pos, nxt, sb.radius);
+            if (wh.hit) {
+                sb.pos = wh.point + wh.normal * 0.6f;
+                sb.bounce_count += 1;
+                sb.grace = 0.0f;
+                if (sb.bounces_left > 0) {
+                    sb.bounces_left -= 1;
+                    sb.vel = sb.vel - wh.normal * (2.0f * sb.vel.dot(wh.normal));
+                } else {
+                    sb.life = 0.0f;
+                }
+            } else {
+                sb.pos = nxt;
+            }
+            if (sb.life > 0.0f && !(sb.owner_id == bot.id && sb.bounce_count == 0 && sb.grace > 0.0f)) {
+                bullet_timeline[static_cast<size_t>(s)].push_back(sb.pos);
+                bullet_radii[static_cast<size_t>(s)].push_back(sb.radius);
+            }
+        }
+    }
+
+    // ========================================================================
+    // Phase B: Moving-Target Multi-Bounce Predictive Ballistic Solver
+    // ========================================================================
+    auto eval_aim_angle = [&](float test_ang, int &out_bounces, float &out_travel_dist,
+                              std::vector<Vec2> *out_pts) -> int {
+        // Returns: +1 = clean enemy kill (accounting for enemy velocity & zero self-hit!), -1 = self-hit hazard, 0 = miss
+        ++bot_telemetry_.rays_scanned;
+        Vec2 dir = Vec2::from_angle(test_ang);
+        float bullet_spd = (bot.weapon == WeaponType::kGatling) ? 345.0f :
+                           (bot.weapon == WeaponType::kShotgun) ? 318.0f :
+                           (bot.weapon == WeaponType::kFragBomb) ? 235.0f :
+                           (bot.id == 0 && assist_.unlocked && assist_.super_ricochet) ? (kStandardBulletSpeed * 1.32f)
+                                                                                       : kStandardBulletSpeed;
+        bool instant_beam = (bot.weapon == WeaponType::kLaser);
+        float rad = instant_beam ? 1.6f : 4.2f;
+
+        Vec2 muzzle = bot.pos + dir * (bot.radius + 7.5f);
+        Maze::RayHit mc = maze_.cast_circle_segment(bot.pos, muzzle, rad);
+        if (mc.hit) {
+            out_bounces = 1;
+            out_travel_dist = 0.0f;
+            return -1; // Never fire with barrel pressed into a wall!
+        }
+
+        Vec2 cur = muzzle;
+        if (out_pts) {
+            out_pts->clear();
+            out_pts->push_back(cur);
+        }
+
+        float total_dist = 0.0f;
+        float max_range = (tier == BotComputeTier::kUltra) ? 1350.0f :
+                          (tier == BotComputeTier::kBalanced ? 950.0f : 650.0f);
+
+        for (int seg = 0; seg <= max_bounces && total_dist < max_range; ++seg) {
+            float rem = max_range - total_dist;
+            Vec2 target = cur + dir * rem;
+            Maze::RayHit wh = maze_.cast_circle_segment(cur, target, rad);
+            Vec2 seg_end = wh.hit ? wh.point : target;
+            float seg_len = (seg_end - cur).length();
+
+            int hit_id = -1;
+            float best_t = 2.0f;
+            for (const Tank &t : tanks_) {
+                if (!t.alive) continue;
+                if (seg == 0 && t.id == bot.id) continue;
+
+                // Predict moving enemy position at exact bullet arrival time!
+                float approx_t = instant_beam ? 0.0f : ((total_dist + (t.pos - cur).length()) / bullet_spd);
+                approx_t = std::min(approx_t, 1.35f);
+                Vec2 pred_pos = t.pos;
+                if (t.id != bot.id && !instant_beam && tier != BotComputeTier::kEco) {
+                    pred_pos = t.pos + t.vel * (approx_t * 0.78f);
+                    maze_.resolve_circle_collision(pred_pos, t.radius);
+                }
+                float hit_r = (t.id == bot.id) ? (t.radius + rad + 6.0f) : (t.radius + rad * 0.7f);
+                float th = 2.0f;
+                if (ray_hits_circle(cur, seg_end, pred_pos, hit_r, th) && th < best_t) {
+                    best_t = th;
+                    hit_id = t.id;
+                }
+            }
+
+            if (hit_id != -1) {
+                Vec2 hp = cur + (seg_end - cur) * best_t;
+                if (out_pts) out_pts->push_back(hp);
+                out_bounces = seg;
+                out_travel_dist = total_dist + seg_len * best_t;
+                return (hit_id == bot.id) ? -1 : +1;
+            }
+
+            if (out_pts) out_pts->push_back(seg_end);
+            if (!wh.hit) break;
+            total_dist += seg_len;
+            dir = (dir - wh.normal * (2.0f * dir.dot(wh.normal))).normalized();
+            cur = seg_end + wh.normal * 0.6f;
+        }
+        return 0;
+    };
+
+    float best_kill_angle = bot.angle;
+    float best_kill_score = -1e9f;
+    bool found_kill_angle = false;
+    int best_kill_bounces = 0;
+
+    if (bot.weapon == WeaponType::kDeathRay || bot.charging_death_ray) {
+        // Wall-piercing Death Ray: aim straight across walls at nearest enemy's predicted position!
+        Vec2 pred = nearest_enemy->pos + nearest_enemy->vel * 0.28f;
+        best_kill_angle = std::atan2(pred.y - bot.pos.y, pred.x - bot.pos.x);
+        found_kill_angle = true;
+        best_kill_bounces = 0;
+        bot_telemetry_.planned_shot_path = {bot.pos, pred};
+    } else {
+        for (int i = 0; i < angle_samples; ++i) {
+            float cand_ang = -kPi + (static_cast<float>(i) / static_cast<float>(angle_samples)) * kTwoPi;
+            int b_cnt = 0;
+            float dist = 0.0f;
+            int res = eval_aim_angle(cand_ang, b_cnt, dist, nullptr);
+            if (res == +1) {
+                float turn_cost = std::fabs(wrap_angle(cand_ang - bot.angle)) * 110.0f;
+                float score = 2000.0f - dist * 0.85f - static_cast<float>(b_cnt) * 45.0f - turn_cost;
+                if (score > best_kill_score) {
+                    best_kill_score = score;
+                    best_kill_angle = cand_ang;
+                    best_kill_bounces = b_cnt;
+                    found_kill_angle = true;
+                }
+            }
+        }
+
+        // Ultra Tier fine local refinement (+/- 0.06 rad around best kill angle or direct enemy angle)
+        if (tier == BotComputeTier::kUltra) {
+            float center_ang = found_kill_angle
+                                   ? best_kill_angle
+                                   : std::atan2(nearest_enemy->pos.y - bot.pos.y, nearest_enemy->pos.x - bot.pos.x);
+            for (int j = -8; j <= 8; ++j) {
+                float cand_ang = wrap_angle(center_ang + static_cast<float>(j) * 0.012f);
+                int b_cnt = 0;
+                float dist = 0.0f;
+                int res = eval_aim_angle(cand_ang, b_cnt, dist, nullptr);
+                if (res == +1) {
+                    float turn_cost = std::fabs(wrap_angle(cand_ang - bot.angle)) * 110.0f;
+                    float score = 2000.0f - dist * 0.85f - static_cast<float>(b_cnt) * 45.0f - turn_cost;
+                    if (score > best_kill_score) {
+                        best_kill_score = score;
+                        best_kill_angle = cand_ang;
+                        best_kill_bounces = b_cnt;
+                        found_kill_angle = true;
+                    }
+                }
+            }
+        }
+
+        if (found_kill_angle) {
+            int dummy_b = 0;
+            float dummy_d = 0.0f;
+            eval_aim_angle(best_kill_angle, dummy_b, dummy_d, &bot_telemetry_.planned_shot_path);
+        }
+    }
+
+    bot_telemetry_.lethal_solution_locked = found_kill_angle;
+    bot_telemetry_.locked_bounce_count = best_kill_bounces;
+
+    // ========================================================================
+    // Phase C: Tactical Goal & Velocity-Obstacle Candidate Trajectory Selection
+    // ========================================================================
+    Vec2 nav_goal = nearest_enemy->pos;
+    // Prioritize high-value powerup crates (Laser, DeathRay, Shield, Homing, Overdrive, Gatling)
+    if (!crates_.empty()) {
+        float best_crate_val = -1e9f;
+        for (const PowerupCrate &c : crates_) {
+            if (!c.active) continue;
+            float d = (c.pos - bot.pos).length();
+            float bonus = (c.kind == PowerupKind::kShield && !bot.has_shield) ? 260.0f :
+                          (c.kind == PowerupKind::kDeathRay || c.kind == PowerupKind::kLaser ||
+                           c.kind == PowerupKind::kHomingMissile) ? 210.0f : 120.0f;
+            if (bot.weapon != WeaponType::kStandard && c.kind != PowerupKind::kShield && c.kind != PowerupKind::kOverdrive) {
+                bonus *= 0.25f;
+            }
+            float val = bonus - d;
+            if (val > best_crate_val && d < 380.0f) {
+                best_crate_val = val;
+                nav_goal = c.pos;
+            }
+        }
+    }
+
+    Vec2 bfs_wp = maze_.next_path_waypoint(bot.pos, nav_goal);
+    Vec2 desired_dir = (bfs_wp - bot.pos).normalized();
+
+    // If Turbo Overdrive is active and enemy is close, hunt for a lethal RAM!
+    bool turbo_hunt = (bot.overdrive_timer > 0.5f && nearest_enemy_dist < 220.0f &&
+                       maze_.has_line_of_sight(bot.pos, nearest_enemy->pos, 4.0f));
+    if (turbo_hunt) {
+        desired_dir = (nearest_enemy->pos - bot.pos).normalized();
+    } else if (maze_.has_line_of_sight(bot.pos, nearest_enemy->pos, 5.0f) &&
+               nearest_enemy_dist < 175.0f && nav_goal.x == nearest_enemy->pos.x) {
+        // Maintain optimal spacing so enemy shrapnel / point-blank shots can't trade!
+        Vec2 to_e = (nearest_enemy->pos - bot.pos).normalized();
+        Vec2 perp = {-to_e.y, to_e.x};
+        desired_dir = (nearest_enemy_dist < 115.0f) ? (perp * bot.ai_strafe_dir - to_e * 0.7f).normalized()
+                                                    : (perp * bot.ai_strafe_dir + to_e * 0.25f).normalized();
+    }
+
+    // Evaluate candidate (throttle, turn) controls over the pre-baked bouncing bullet timeline!
+    struct ControlCand { float throttle; float turn; };
+    std::vector<ControlCand> cands;
+    cands.reserve(static_cast<size_t>(dodge_candidates));
+    cands.push_back({0.0f, 0.0f});
+    cands.push_back({1.0f, 0.0f});
+    cands.push_back({-1.0f, 0.0f});
+    cands.push_back({1.0f, -1.0f});
+    cands.push_back({1.0f, 1.0f});
+    cands.push_back({-1.0f, -1.0f});
+    cands.push_back({-1.0f, 1.0f});
+    if (dodge_candidates >= 13) {
+        cands.push_back({0.0f, -1.0f});
+        cands.push_back({0.0f, 1.0f});
+        cands.push_back({1.0f, -0.45f});
+        cands.push_back({1.0f, 0.45f});
+        cands.push_back({-1.0f, -0.5f});
+        cands.push_back({-1.0f, 0.5f});
+        cands.push_back({0.45f, -1.0f});
+        cands.push_back({0.45f, 1.0f});
+    }
+    if (dodge_candidates >= 21) {
+        for (float th : {1.0f, -1.0f, 0.6f}) {
+            for (float tr : {-0.75f, -0.22f, 0.22f, 0.75f}) {
+                cands.push_back({th, tr});
+            }
+        }
+    }
+
+    // Also inject an exact aim-alignment candidate if a lethal trick-shot was locked!
+    if (found_kill_angle) {
+        float diff = wrap_angle(best_kill_angle - bot.angle);
+        float aim_turn = clampf(diff / (kTankTurnSpeed * std::max(0.016f, dt)), -1.0f, 1.0f);
+        cands.push_back({0.15f, aim_turn});
+        cands.push_back({0.85f, aim_turn});
+        cands.push_back({-0.65f, aim_turn});
+    }
+
+    float speed_mult = (bot.overdrive_timer > 0.0f) ? 1.38f : 1.0f;
+    if (bot.id == 0 && assist_.unlocked && assist_.speed_hack) speed_mult *= 1.72f;
+
+    float best_cand_utility = -1e12f;
+    ControlCand best_ctrl{0.0f, 0.0f};
+    float stationary_danger = 0.0f;
+    std::vector<Vec2> best_path;
+
+    for (size_t ci = 0; ci < cands.size(); ++ci) {
+        ++bot_telemetry_.dodge_trajectories;
+        const ControlCand &cc = cands[ci];
+        Vec2 sim_pos = bot.pos;
+        float sim_ang = bot.angle;
+        float min_clearance = 999.0f;
+        float danger_pen = 0.0f;
+        std::vector<Vec2> trace;
+        if (tier == BotComputeTier::kUltra) {
+            trace.reserve(static_cast<size_t>(sim_steps + 1));
+            trace.push_back(sim_pos);
+        }
+
+        for (int s = 0; s < sim_steps; ++s) {
+            sim_ang = wrap_angle(sim_ang + cc.turn * kTankTurnSpeed * speed_mult * step_dt);
+            float mspd = (cc.throttle >= 0.0f ? kTankMoveSpeed : kTankReverseSpeed) * speed_mult;
+            sim_pos += Vec2::from_angle(sim_ang) * (cc.throttle * mspd * step_dt);
+            maze_.resolve_circle_collision(sim_pos, bot.radius);
+            if (tier == BotComputeTier::kUltra) trace.push_back(sim_pos);
+
+            const auto &bpts = bullet_timeline[static_cast<size_t>(s)];
+            const auto &brads = bullet_radii[static_cast<size_t>(s)];
+            float time_weight = 1.0f + (static_cast<float>(sim_steps - s) / static_cast<float>(sim_steps));
+            for (size_t bi = 0; bi < bpts.size(); ++bi) {
+                float d = (sim_pos - bpts[bi]).length() - (bot.radius + brads[bi]);
+                if (d < min_clearance) min_clearance = d;
+                if (d < 4.0f) {
+                    danger_pen += 25000.0f * time_weight; // Direct fatal collision in future!
+                } else if (d < 34.0f) {
+                    danger_pen += ((34.0f - d) * (34.0f - d)) * 4.5f * time_weight;
+                }
+            }
+
+            // Avoid armed mines!
+            for (const Mine &m : mines_) {
+                if (!m.alive) continue;
+                float md = (sim_pos - m.pos).length();
+                if (md < m.blast_radius + bot.radius + 8.0f) {
+                    danger_pen += (m.blast_radius + bot.radius + 12.0f - md) * 180.0f;
+                }
+            }
+        }
+
+        if (ci == 0) stationary_danger = danger_pen;
+
+        // Score navigation progress + aim alignment - danger
+        float nav_align = (sim_pos - bot.pos).dot(desired_dir) * 2.2f;
+        float aim_bonus = 0.0f;
+        if (found_kill_angle) {
+            float end_diff = std::fabs(wrap_angle(best_kill_angle - sim_ang));
+            aim_bonus = (kPi - end_diff) * 145.0f;
+        } else {
+            float desired_ang = std::atan2(desired_dir.y, desired_dir.x);
+            float end_diff = std::fabs(wrap_angle(desired_ang - sim_ang));
+            aim_bonus = (kPi - end_diff) * 55.0f;
+        }
+
+        // Penalize scraping into walls without moving
+        float moved = (sim_pos - bot.pos).length();
+        float wall_stall_pen = (std::fabs(cc.throttle) > 0.5f && moved < 8.0f) ? 95.0f : 0.0f;
+
+        float utility = -danger_pen + std::min(min_clearance, 48.0f) * 3.0f + nav_align + aim_bonus - wall_stall_pen;
+        if (utility > best_cand_utility) {
+            best_cand_utility = utility;
+            best_ctrl = cc;
+            if (tier == BotComputeTier::kUltra) best_path = std::move(trace);
+        }
+    }
+
+    bot_telemetry_.danger_level = clampf(stationary_danger / 8000.0f, 0.0f, 1.0f);
+    bot_telemetry_.planned_dodge_path = std::move(best_path);
+
+    PlayerInput out{};
+    out.throttle = best_ctrl.throttle;
+    out.turn = best_ctrl.turn;
+
+    // If completely safe and a lethal shot angle is close, snap-turn cleanly onto best_kill_angle!
+    if (stationary_danger < 40.0f && found_kill_angle) {
+        float ang_err = wrap_angle(best_kill_angle - bot.angle);
+        out.turn = clampf(ang_err / (kTankTurnSpeed * speed_mult * std::max(0.016f, dt)), -1.0f, 1.0f);
+        if (std::fabs(ang_err) > 0.22f && !turbo_hunt) {
+            out.throttle *= 0.35f;
+        }
+    }
+
+    // Trigger discipline: verify the ACTUAL current barrel (after this frame's turn) hits an enemy & NEVER hits self!
+    float next_ang = wrap_angle(bot.angle + out.turn * kTankTurnSpeed * speed_mult * dt);
+    if (bot.weapon == WeaponType::kMineLayer) {
+        if (nearest_enemy_dist < 280.0f && bot.fire_cooldown <= 0.0f) {
+            out.fire_pressed = true;
+        }
+    } else if (bot.weapon == WeaponType::kDeathRay) {
+        float err = std::fabs(wrap_angle(best_kill_angle - next_ang));
+        if (err < 0.075f) {
+            out.fire_pressed = true;
+        }
+    } else if (bot.weapon == WeaponType::kHomingMissile || bot.weapon == WeaponType::kRcMissile) {
+        // Launch homing/RC missiles as soon as muzzle isn't facing a wall!
+        Vec2 dir = Vec2::from_angle(next_ang);
+        Maze::RayHit mc = maze_.cast_circle_segment(bot.pos, bot.pos + dir * (bot.radius + 26.0f), 5.5f);
+        if (!mc.hit && bot.fire_cooldown <= 0.0f) {
+            out.fire_pressed = true;
+        }
+    } else {
+        // Keep 1 bullet in reserve for emergency point-blank self-defense unless rapid/infinite assist is on!
+        bool reserve_ok = (bot.weapon != WeaponType::kStandard) ||
+                          (bot.active_standard_bullets < 4) ||
+                          (nearest_enemy_dist < 150.0f) ||
+                          (bot.id == 0 && assist_.unlocked && assist_.infinite_ammo);
+        if (reserve_ok && bot.fire_cooldown <= 0.0f) {
+            int chk_b = 0;
+            float chk_d = 0.0f;
+            int hit_res = eval_aim_angle(next_ang, chk_b, chk_d, nullptr);
+            if (hit_res == +1) {
+                out.fire_pressed = true;
+                out.fire_held = true;
+            }
+        }
+    }
+
+    cached_bot_input_ = out;
+    return out;
+}
+
+// ============================================================================
+// Pure C++ Binary Snapshot Codec for Online / LAN UDP Multiplayer
+// ============================================================================
+namespace {
+
+constexpr uint32_t kSnapshotMagic = 0x54544B32U; // "TTK2"
+
+class ByteWriter {
+public:
+    std::vector<uint8_t> buf;
+    void u8(uint8_t v) { buf.push_back(v); }
+    void i8(int8_t v) { buf.push_back(static_cast<uint8_t>(v)); }
+    void u16(uint16_t v) {
+        buf.push_back(static_cast<uint8_t>(v & 0xFFU));
+        buf.push_back(static_cast<uint8_t>((v >> 8) & 0xFFU));
+    }
+    void u32(uint32_t v) {
+        for (int i = 0; i < 4; ++i) buf.push_back(static_cast<uint8_t>((v >> (i * 8)) & 0xFFU));
+    }
+    void f32(float v) {
+        uint32_t bits = 0;
+        std::memcpy(&bits, &v, sizeof(float));
+        u32(bits);
+    }
+    void str(const std::string &s) {
+        uint8_t n = static_cast<uint8_t>(std::min<size_t>(200, s.size()));
+        u8(n);
+        buf.insert(buf.end(), s.data(), s.data() + n);
+    }
+    void bytes(const uint8_t *p, size_t n) {
+        buf.insert(buf.end(), p, p + n);
+    }
+};
+
+class ByteReader {
+public:
+    const uint8_t *ptr = nullptr;
+    size_t len = 0;
+    size_t pos = 0;
+    bool ok = true;
+
+    ByteReader(const uint8_t *p, size_t l) : ptr(p), len(l) {}
+
+    uint8_t u8() {
+        if (pos + 1 > len) { ok = false; return 0; }
+        return ptr[pos++];
+    }
+    int8_t i8() { return static_cast<int8_t>(u8()); }
+    uint16_t u16() {
+        if (pos + 2 > len) { ok = false; return 0; }
+        uint16_t v = static_cast<uint16_t>(ptr[pos]) |
+                     (static_cast<uint16_t>(ptr[pos + 1]) << 8);
+        pos += 2;
+        return v;
+    }
+    uint32_t u32() {
+        if (pos + 4 > len) { ok = false; return 0; }
+        uint32_t v = static_cast<uint32_t>(ptr[pos]) |
+                     (static_cast<uint32_t>(ptr[pos + 1]) << 8) |
+                     (static_cast<uint32_t>(ptr[pos + 2]) << 16) |
+                     (static_cast<uint32_t>(ptr[pos + 3]) << 24);
+        pos += 4;
+        return v;
+    }
+    float f32() {
+        uint32_t bits = u32();
+        float v = 0.0f;
+        std::memcpy(&v, &bits, sizeof(float));
+        return v;
+    }
+    std::string str() {
+        uint8_t n = u8();
+        if (!ok || pos + n > len) { ok = false; return {}; }
+        std::string s(reinterpret_cast<const char *>(ptr + pos), n);
+        pos += n;
+        return s;
+    }
+};
+
+} // namespace
+
+std::vector<uint8_t> BattleWorld::serialize_net_snapshot(uint32_t seq) const {
+    ByteWriter w;
+    w.buf.reserve(1024);
+    w.u32(kSnapshotMagic);
+    w.u32(seq);
+    w.u8(static_cast<uint8_t>(phase_));
+    w.u8(static_cast<uint8_t>(active_mode_));
+    w.u16(static_cast<uint16_t>(round_number_));
+    w.u8(static_cast<uint8_t>(target_score_));
+    w.i8(static_cast<int8_t>(match_winner_id_));
+    w.f32(phase_timer_);
+    w.f32(screen_shake_);
+    w.str(round_banner_title_);
+    w.str(round_banner_subtitle_);
+
+    // Maze geometry (compact bit-packed walls: ~24 bytes!)
+    w.u32(maze_revision_);
+    w.u8(static_cast<uint8_t>(maze_.cols()));
+    w.u8(static_cast<uint8_t>(maze_.rows()));
+    w.f32(maze_.cell_size());
+    w.f32(maze_.origin().x);
+    w.f32(maze_.origin().y);
+    const auto &hw = maze_.h_walls();
+    const auto &vw = maze_.v_walls();
+    w.u16(static_cast<uint16_t>(hw.size()));
+    w.bytes(hw.data(), hw.size());
+    w.u16(static_cast<uint16_t>(vw.size()));
+    w.bytes(vw.data(), vw.size());
+
+    // Tanks
+    w.u8(static_cast<uint8_t>(tanks_.size()));
+    for (const Tank &t : tanks_) {
+        w.i8(static_cast<int8_t>(t.id));
+        w.str(t.name);
+        w.f32(t.primary_color.r); w.f32(t.primary_color.g); w.f32(t.primary_color.b);
+        w.f32(t.secondary_color.r); w.f32(t.secondary_color.g); w.f32(t.secondary_color.b);
+        w.u8(t.is_ai ? 1 : 0);
+        w.i8(static_cast<int8_t>(t.control_scheme));
+        w.f32(t.pos.x); w.f32(t.pos.y);
+        w.f32(t.angle);
+        w.f32(t.turret_angle);
+        w.f32(t.vel.x); w.f32(t.vel.y);
+        w.u8(t.alive ? 1 : 0);
+        w.u16(static_cast<uint16_t>(std::max(0, t.score)));
+        w.u8(static_cast<uint8_t>(t.weapon));
+        w.u16(static_cast<uint16_t>(std::max(0, t.special_ammo)));
+        w.u8(static_cast<uint8_t>(std::max(0, t.active_standard_bullets)));
+        w.i8(static_cast<int8_t>(t.active_rc_missile_id != -1 ? 1 : 0));
+        w.u8(t.charging_death_ray ? 1 : 0);
+        w.f32(t.death_ray_charge);
+        w.u8(t.has_shield ? 1 : 0);
+        w.f32(t.overdrive_timer);
+        w.f32(t.recoil_offset);
+        w.f32(t.muzzle_flash);
+        w.f32(t.tread_anim);
+    }
+
+    // Projectiles (cap at 64 so UDP datagram stays well below 1400B MTU!)
+    uint8_t p_cnt = static_cast<uint8_t>(std::min<size_t>(64, projectiles_.size()));
+    w.u8(p_cnt);
+    for (size_t i = 0; i < p_cnt; ++i) {
+        const Projectile &p = projectiles_[i];
+        w.u16(static_cast<uint16_t>(p.id & 0xFFFF));
+        w.i8(static_cast<int8_t>(p.owner_id));
+        w.u8(static_cast<uint8_t>(p.kind));
+        w.f32(p.pos.x); w.f32(p.pos.y);
+        w.f32(p.vel.x); w.f32(p.vel.y);
+        w.f32(p.radius);
+        w.u8(static_cast<uint8_t>(std::max(0, p.bounces_left)));
+        w.f32(p.lifetime);
+    }
+
+    // Crates
+    uint8_t c_cnt = static_cast<uint8_t>(std::min<size_t>(12, crates_.size()));
+    w.u8(c_cnt);
+    for (size_t i = 0; i < c_cnt; ++i) {
+        const PowerupCrate &c = crates_[i];
+        w.u16(static_cast<uint16_t>(c.id & 0xFFFF));
+        w.u8(static_cast<uint8_t>(c.kind));
+        w.f32(c.pos.x); w.f32(c.pos.y);
+        w.f32(c.spawn_anim);
+        w.f32(c.bob_phase);
+    }
+
+    // Mines
+    uint8_t m_cnt = static_cast<uint8_t>(std::min<size_t>(16, mines_.size()));
+    w.u8(m_cnt);
+    for (size_t i = 0; i < m_cnt; ++i) {
+        const Mine &m = mines_[i];
+        w.u16(static_cast<uint16_t>(m.id & 0xFFFF));
+        w.i8(static_cast<int8_t>(m.owner_id));
+        w.f32(m.pos.x); w.f32(m.pos.y);
+        w.f32(m.arm_timer);
+        w.u8(m.triggered ? 1 : 0);
+    }
+
+    // Active Laser Beams
+    uint8_t l_cnt = static_cast<uint8_t>(std::min<size_t>(4, lasers_.size()));
+    w.u8(l_cnt);
+    for (size_t i = 0; i < l_cnt; ++i) {
+        const LaserBeamEffect &b = lasers_[i];
+        w.f32(b.color.r); w.f32(b.color.g); w.f32(b.color.b);
+        w.f32(b.width);
+        w.f32(b.timer);
+        w.f32(b.max_timer);
+        uint8_t pts = static_cast<uint8_t>(std::min<size_t>(8, b.points.size()));
+        w.u8(pts);
+        for (size_t k = 0; k < pts; ++k) {
+            w.f32(b.points[k].x);
+            w.f32(b.points[k].y);
+        }
+    }
+
+    return w.buf;
+}
+
+bool BattleWorld::apply_net_snapshot(const uint8_t *data, size_t len, uint32_t &out_seq) {
+    ByteReader r(data, len);
+    if (r.u32() != kSnapshotMagic) return false;
+    uint32_t seq = r.u32();
+    out_seq = seq;
+
+    GamePhase new_phase = static_cast<GamePhase>(r.u8());
+    GameMode new_mode = static_cast<GameMode>(r.u8());
+    int new_round = static_cast<int>(r.u16());
+    int new_target = static_cast<int>(r.u8());
+    int new_winner = static_cast<int>(r.i8());
+    float new_ptimer = r.f32();
+    float new_shake = r.f32();
+    std::string b_title = r.str();
+    std::string b_sub = r.str();
+
+    uint32_t m_rev = r.u32();
+    int m_cols = static_cast<int>(r.u8());
+    int m_rows = static_cast<int>(r.u8());
+    float m_cs = r.f32();
+    float m_ox = r.f32();
+    float m_oy = r.f32();
+    uint16_t hw_len = r.u16();
+    if (!r.ok || r.pos + hw_len > r.len) return false;
+    std::vector<uint8_t> hw(r.ptr + r.pos, r.ptr + r.pos + hw_len);
+    r.pos += hw_len;
+    uint16_t vw_len = r.u16();
+    if (!r.ok || r.pos + vw_len > r.len) return false;
+    std::vector<uint8_t> vw(r.ptr + r.pos, r.ptr + r.pos + vw_len);
+    r.pos += vw_len;
+
+    uint8_t t_cnt = r.u8();
+    if (!r.ok || t_cnt > 8) return false;
+    std::vector<Tank> prev_tanks = tanks_;
+    std::vector<Tank> next_tanks;
+    next_tanks.reserve(t_cnt);
+    for (uint8_t i = 0; i < t_cnt; ++i) {
+        Tank t;
+        t.id = r.i8();
+        t.name = r.str();
+        t.primary_color = {r.f32(), r.f32(), r.f32(), 1.0f};
+        t.secondary_color = {r.f32(), r.f32(), r.f32(), 1.0f};
+        t.is_ai = (r.u8() != 0);
+        t.control_scheme = r.i8();
+        t.pos.x = r.f32(); t.pos.y = r.f32();
+        t.angle = r.f32();
+        t.turret_angle = r.f32();
+        t.vel.x = r.f32(); t.vel.y = r.f32();
+        t.alive = (r.u8() != 0);
+        t.score = r.u16();
+        t.weapon = static_cast<WeaponType>(r.u8());
+        t.special_ammo = r.u16();
+        t.active_standard_bullets = r.u8();
+        t.active_rc_missile_id = (r.i8() != 0) ? 999 : -1;
+        t.charging_death_ray = (r.u8() != 0);
+        t.death_ray_charge = r.f32();
+        t.has_shield = (r.u8() != 0);
+        t.overdrive_timer = r.f32();
+        t.recoil_offset = r.f32();
+        t.muzzle_flash = r.f32();
+        t.tread_anim = r.f32();
+        next_tanks.push_back(t);
+    }
+
+    uint8_t p_cnt = r.u8();
+    if (!r.ok || p_cnt > 80) return false;
+    std::vector<Projectile> next_projs;
+    next_projs.reserve(p_cnt);
+    for (uint8_t i = 0; i < p_cnt; ++i) {
+        Projectile p;
+        p.id = r.u16();
+        p.owner_id = r.i8();
+        p.kind = static_cast<ProjectileKind>(r.u8());
+        p.pos.x = r.f32(); p.pos.y = r.f32();
+        p.prev_pos = p.pos;
+        p.vel.x = r.f32(); p.vel.y = r.f32();
+        p.radius = r.f32();
+        p.bounces_left = r.u8();
+        p.lifetime = r.f32();
+        p.max_lifetime = 8.0f;
+        p.alive = true;
+        next_projs.push_back(p);
+    }
+
+    uint8_t c_cnt = r.u8();
+    if (!r.ok || c_cnt > 20) return false;
+    std::vector<PowerupCrate> next_crates;
+    next_crates.reserve(c_cnt);
+    for (uint8_t i = 0; i < c_cnt; ++i) {
+        PowerupCrate c;
+        c.id = r.u16();
+        c.kind = static_cast<PowerupKind>(r.u8());
+        c.pos.x = r.f32(); c.pos.y = r.f32();
+        c.spawn_anim = r.f32();
+        c.bob_phase = r.f32();
+        c.active = true;
+        next_crates.push_back(c);
+    }
+
+    uint8_t m_cnt = r.u8();
+    if (!r.ok || m_cnt > 32) return false;
+    std::vector<Mine> next_mines;
+    next_mines.reserve(m_cnt);
+    for (uint8_t i = 0; i < m_cnt; ++i) {
+        Mine m;
+        m.id = r.u16();
+        m.owner_id = r.i8();
+        m.pos.x = r.f32(); m.pos.y = r.f32();
+        m.arm_timer = r.f32();
+        m.triggered = (r.u8() != 0);
+        m.alive = true;
+        next_mines.push_back(m);
+    }
+
+    uint8_t l_cnt = r.u8();
+    if (!r.ok || l_cnt > 8) return false;
+    std::vector<LaserBeamEffect> next_lasers;
+    for (uint8_t i = 0; i < l_cnt; ++i) {
+        LaserBeamEffect b;
+        b.color = {r.f32(), r.f32(), r.f32(), 1.0f};
+        b.width = r.f32();
+        b.timer = r.f32();
+        b.max_timer = std::max(0.05f, r.f32());
+        uint8_t pts = r.u8();
+        for (uint8_t k = 0; k < pts && k < 12; ++k) {
+            b.points.push_back({r.f32(), r.f32()});
+        }
+        next_lasers.push_back(std::move(b));
+    }
+
+    if (!r.ok) return false;
+
+    // Trigger client-side explosion particles & SFX when a tank dies between snapshots!
+    for (const Tank &nt : next_tanks) {
+        for (const Tank &pt : prev_tanks) {
+            if (pt.id == nt.id) {
+                if (pt.alive && !nt.alive) {
+                    spawn_explosion(pt.pos, pt.primary_color, 30, 1.1f);
+                    spawn_explosion(pt.pos, {1.0f, 0.76f, 0.22f, 1.0f}, 18, 0.9f);
+                    emit_sfx(SfxEvent::kTankExplode, 1.0f, 1.0f);
+                } else if (nt.muzzle_flash > 0.7f && pt.muzzle_flash <= 0.4f) {
+                    emit_sfx(SfxEvent::kFireStandard, 1.0f, 0.75f);
+                }
+            }
+        }
+    }
+
+    if (m_rev != maze_revision_ || m_cols != maze_.cols() || m_rows != maze_.rows()) {
+        maze_.load_state(m_cols, m_rows, m_cs, {m_ox, m_oy}, hw, vw);
+        maze_revision_ = m_rev;
+        skid_marks_.clear();
+    }
+
+    phase_ = new_phase;
+    active_mode_ = new_mode;
+    round_number_ = new_round;
+    target_score_ = new_target;
+    match_winner_id_ = new_winner;
+    phase_timer_ = new_ptimer;
+    screen_shake_ = std::max(screen_shake_, new_shake);
+    round_banner_title_ = std::move(b_title);
+    round_banner_subtitle_ = std::move(b_sub);
+    tanks_ = std::move(next_tanks);
+    projectiles_ = std::move(next_projs);
+    crates_ = std::move(next_crates);
+    mines_ = std::move(next_mines);
+    if (!next_lasers.empty()) {
+        lasers_ = std::move(next_lasers);
+    }
+    return true;
+}
+
+void BattleWorld::step_client_visuals(float dt) {
+    dt = clampf(dt, 0.0f, 0.05f);
+    if (screen_shake_ > 0.0f) {
+        screen_shake_ = std::max(0.0f, screen_shake_ - dt * 28.0f);
+    }
+    update_effects(dt);
+    // Smooth dead-reckoning interpolation between 30Hz UDP packets so 60Hz/120Hz mobile display stays buttery smooth!
+    for (Tank &t : tanks_) {
+        if (!t.alive) continue;
+        t.pos += t.vel * dt;
+        maze_.resolve_circle_collision(t.pos, t.radius);
+        if (t.muzzle_flash > 0.0f) t.muzzle_flash = std::max(0.0f, t.muzzle_flash - dt * 12.0f);
+        if (t.recoil_offset > 0.0f) t.recoil_offset = std::max(0.0f, t.recoil_offset - dt * 24.0f);
+    }
+    for (Projectile &p : projectiles_) {
+        if (!p.alive) continue;
+        Vec2 nxt = p.pos + p.vel * dt;
+        Maze::RayHit wh = maze_.cast_circle_segment(p.pos, nxt, p.radius);
+        if (wh.hit) {
+            p.pos = wh.point + wh.normal * 0.6f;
+            p.vel = p.vel - wh.normal * (2.0f * p.vel.dot(wh.normal));
+        } else {
+            p.pos = nxt;
+        }
+    }
 }
 
 } // namespace tank_trouble

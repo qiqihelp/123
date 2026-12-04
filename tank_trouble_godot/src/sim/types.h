@@ -122,7 +122,8 @@ enum class GameMode : int {
     kDuel2P = 1,            // 1P vs 2P
     kChaos3P = 2,           // 1P + 2P + 3P (Mouse)
     kSquadWithAi = 3,       // 1P + 2P + Laika AI
-    kFourTankChaos = 4      // 1P + 2P + 3P(Mouse) + Laika AI (or 1P + 3 AI if solo toggle)
+    kFourTankChaos = 4,     // 1P + 3 AI Bots
+    kOnlineLanDuel = 5      // Online / WiFi LAN Multiplayer (Host P1 vs Remote Client P2 + optional AI)
 };
 
 enum class GamePhase : int {
@@ -333,5 +334,39 @@ struct Tank {
     float ai_strafe_dir = 1.0f;
     float ai_fire_hesitation = 0.0f;
 };
+
+// 3 Compute Tiers for the Auto-Battle God-Bot (自动战斗机器人手机算力三档位)
+enum class BotComputeTier : int {
+    kEco = 0,       // 省电轻量档 (低配手机): 16方向采样 + 2次反射预测 + 12步逃生场
+    kBalanced = 1,  // 均衡标准档 (主流手机): 40方向采样 + 4次反射预测 + 24步时空弹道预演
+    kUltra = 2      // 狂暴算力档 (旗舰/神机): 96方向全角扫描 + 7次满反射几何死角狙杀 + 45步前瞻生存仿真
+};
+
+// Rich Assist Menu Configuration (密码 "小凯很简单ks" 解锁)
+struct AssistConfig {
+    bool unlocked = false;
+
+    // 1. Visual ESP & Trajectory Aids
+    bool trajectory_sightline = false;  // 全武器多段跳弹瞄准预览线 (最多7次反弹+锁敌高亮)
+    bool bullet_threat_esp = false;     // 敌方/全场子弹未来弹道与危险预警圈
+    bool stealth_mine_esp = false;      // 隐形地雷全透视高亮 + 爆炸范围圈 + 敌人透视连线
+
+    // 2. Combat & Survival Enhancers (P1)
+    bool god_mode = false;              // P1 无敌金身 (免疫一切子弹/激光/地雷/冲撞)
+    bool infinite_ammo = false;         // 无限弹药 + 解除5发同屏上限
+    bool rapid_fire = false;            // 极速狂暴连射 (0.04s 冷却)
+    bool super_ricochet = false;        // 超级跳弹 (反弹次数翻倍至14次 + 弹速提升)
+    bool bullet_magnet = false;         // 智能微自瞄 (P1 普通炮弹/散弹自动微调追踪最近敌人)
+    bool crate_magnet = false;          // 全图道具箱磁吸飞向 P1
+    bool speed_hack = false;            // 氮气超频机动 (1.75x 移速与转向)
+    bool matrix_bullet_time = false;    // 子弹时间 (敌机与来袭弹幕减速至 55%，P1 保持全速)
+    bool auto_point_defense = false;    // 自动近防盾 (子弹贴脸瞬间自动展开脉冲护盾弹开伤害)
+
+    // 3. Super Auto-Battle Robot (超越莱卡的超级自动战斗机器人)
+    bool auto_battle_bot = false;       // 开启后接管 P1 进行全自动走位、躲弹幕、抢箱子与几何死角秒杀
+    BotComputeTier bot_tier = BotComputeTier::kBalanced;
+};
+
+static constexpr const char *kAssistUnlockPassword = "小凯很简单ks";
 
 } // namespace tank_trouble

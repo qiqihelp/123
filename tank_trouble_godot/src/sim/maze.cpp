@@ -190,6 +190,22 @@ void Maze::generate(int cols, int rows, float cell_size, Vec2 origin, Rng &rng) 
     rebuild_wall_segments();
 }
 
+void Maze::load_state(int cols, int rows, float cell_size, Vec2 origin,
+                      const std::vector<uint8_t> &h_walls,
+                      const std::vector<uint8_t> &v_walls) {
+    if (cols < 3 || rows < 3) return;
+    size_t expected_h = static_cast<size_t>((rows + 1) * cols);
+    size_t expected_v = static_cast<size_t>(rows * (cols + 1));
+    if (h_walls.size() != expected_h || v_walls.size() != expected_v) return;
+    cols_ = cols;
+    rows_ = rows;
+    cell_size_ = cell_size;
+    origin_ = origin;
+    h_walls_ = h_walls;
+    v_walls_ = v_walls;
+    rebuild_wall_segments();
+}
+
 void Maze::rebuild_wall_segments() {
     walls_.clear();
 

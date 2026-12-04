@@ -11,6 +11,9 @@ public:
 
     // Generates a Tank Trouble style looped maze with open pockets & tactical cover.
     void generate(int cols, int rows, float cell_size, Vec2 origin, Rng &rng);
+    void load_state(int cols, int rows, float cell_size, Vec2 origin,
+                    const std::vector<uint8_t> &h_walls,
+                    const std::vector<uint8_t> &v_walls);
 
     int cols() const { return cols_; }
     int rows() const { return rows_; }
@@ -19,6 +22,8 @@ public:
     float width_px() const { return static_cast<float>(cols_) * cell_size_; }
     float height_px() const { return static_cast<float>(rows_) * cell_size_; }
 
+    const std::vector<uint8_t> &h_walls() const { return h_walls_; }
+    const std::vector<uint8_t> &v_walls() const { return v_walls_; }
     const std::vector<WallSegment> &walls() const { return walls_; }
 
     Vec2 cell_center(int col, int row) const;
