@@ -1,4 +1,4 @@
-# 🌉 AI Agent Bridge — Kiwi 浏览器插件包（v1.1.0）
+# 🌉 AI Agent Bridge — Kiwi 浏览器插件包（v1.2.0）
 
 **这是 userscript 的"正式版"**：标准 Chrome Manifest V3 扩展，装在 Kiwi Browser 里用。
 
@@ -6,9 +6,13 @@
 不走页面的 `fetch`，因此 **https 的 MiMo 页面 → http 本机桥 在 Kiwi 里也能打通**，
 不受页面 CORS / Private Network Access 限制。
 
-## 🆕 v1.1.0 新特性
+## 🆕 v1.2.0 新特性
 
-- 🧠 **提示词预设库**：内置 3 个中文预设，一键复制 / 一键填入 MiMo
+- 🧩 **腾讯元宝适配器**：支持 `yuanbao.tencent.com` 聊天页，识别 AI 消息中的 `<tool_call>`，半自动填入或全自动发送工具结果；MiMo 适配保持不变。
+- 🔍 **页面诊断**：面板新增「页面诊断」，可检查当前适配器、输入框、AI 消息数量及最后一条消息预览。
+- ✍️ **输入框兼容性增强**：改用原生输入事件填充 contenteditable，适配 React 等页面编辑器。
+
+- 🧠 **提示词预设库**：内置 3 个中文预设，一键复制 / 一键填入当前 AI 输入框
   - 🌉 **完整预设 · 本机工具助手 Pro（推荐）**：角色 + 8 个工具签名与示例 + 行为规范 + 懂失败重试、不重复调用、闲聊不乱用工具 —— 治"AI 有点蠢"
   - ⚡ **极简预设**：几行搞定，上下文紧张时用
   - 🛡️ **安全优先**：写入/高危操作必须先说再做、明确确认
@@ -40,19 +44,19 @@ python bridge_server_v2.py --server
 
 ## 安装 / 更新步骤（Kiwi Browser）
 
-1. 下载插件包：<https://github.com/qiqihelp/123/raw/arena/878d9052-123/tools/ai-bridge/AI-Agent-Bridge-Kiwi-v1.1.0.zip>
+1. 下载插件包：<https://github.com/qiqihelp/123/raw/arena/878d9052-123/tools/ai-bridge/AI-Agent-Bridge-Kiwi-v1.2.0.zip>
 2. 手机**文件管理器**解压（比如 `Download/AI-Agent-Bridge/`）
 3. Kiwi 地址栏输入 **`kiwi://extensions`** → 打开右上角 **「开发者模式」**
 4. **首次安装**：点 **「加载已解压的扩展程序」** → 选中**直接包含 `manifest.json` 的那一层**
-5. **更新**：用新 zip 覆盖旧文件夹 → `kiwi://extensions` 里点该卡片的 **⟳ 重新加载** → MiMo 页面刷新
+5. **更新**：用新 zip 覆盖旧文件夹 → `kiwi://extensions` 里点该卡片的 **⟳ 重新加载** → AI 页面刷新
 
-> 解压出双层文件夹时（`AI-Agent-Bridge-Kiwi-v1.1.0/AI-Agent-Bridge-Kiwi-v1.1.0/`），选内层那一层。
+> 解压出双层文件夹时（`AI-Agent-Bridge-Kiwi-v1.2.0/AI-Agent-Bridge-Kiwi-v1.2.0/`），选内层那一层。
 
 ## 首次使用（重要：让 AI 变聪明）
 
-1. 用 **Kiwi** 打开 MiMo Studio
+1. 用 **Kiwi** 打开 MiMo Studio 或腾讯元宝
 2. 点右下角 🌉 → 粘贴 Token → **💾 保存** → 状态显示 **✅ 已连接 V3.0**
-3. 在 **🧠 提示词预设** 里选「🌉 完整预设」→ 点 **💉 填入 MiMo** → 发送这条消息
+3. 在 **🧠 提示词预设** 里选「🌉 完整预设」→ 点 **💉 填入输入框** → 发送这条消息
    - （或者改用 **💉 Skill 注入**：选 `default` → 「注入到输入框」→ 发送。两者选一个即可；Skill 里还带了 MCP 工具说明，更全）
 4. 之后 AI 就知道怎么调工具了：你让它"查一下我手机还剩多少内存"，它会自己调 `get_system_info`，扩展自动执行并把结果填回对话
 5. 模式选 **🖱️ 半自动**（推荐）。想全托管就切 🤖 全自动
@@ -67,6 +71,14 @@ python bridge_server_v2.py --server
 | AI 凭记忆编造实时数据 | 预设要求：最新信息必须先 `search_web` |
 | 任务一句话说不清楚 | 先给 AI 一个 3 步计划再执行（预设内置节奏） |
 
+## 腾讯元宝使用步骤
+
+1. Kiwi 地址栏打开 <https://yuanbao.tencent.com/chat/> 并登录、进入一个对话。
+2. 如扩展已安装：在 `kiwi://extensions` 找到 AI Agent Bridge，点「重新加载」，再刷新元宝聊天页；首次安装则加载解压后的 v1.2.0 文件夹。
+3. 点页面右下 🌉 → 粘贴后端 Token → 保存；在「页面诊断」点「运行诊断」，应显示适配器「腾讯元宝」且能找到输入框。
+4. 选「完整预设」或 `default` Skill，填入后发送给元宝一次；之后请求使用本机工具。建议先用「半自动」，看过命令与结果再发送。
+5. 诊断显示「AI 消息 0 条」时，先让元宝产生一条回复，再重新诊断。选择器是按公开页面结构适配的，若元宝改版导致找不到输入框，请把诊断文本提供给维护者。
+
 ## 三种模式
 
 | 模式 | 行为 | 适合 |
@@ -78,7 +90,7 @@ python bridge_server_v2.py --server
 ## 常见问题
 
 **Q: 页面没有 🌉 按钮？**
-确认 `kiwi://extensions` 里扩展开关是绿的 → F5 刷新 MiMo 页面。
+确认 `kiwi://extensions` 里扩展开关是绿的 → F5 刷新当前 AI 页面。
 
 **Q: ❌ 连接不上本机桥？**
 ① Termux 里后端没跑 → `python bridge_server_v2.py --server`；
@@ -99,7 +111,7 @@ python bridge_server_v2.py --server
 - `storage`：Token、模式、执行历史、气泡位置（都在本机，不上传）
 - `activeTab`：点击工具栏图标开关面板
 - `host_permissions: http://127.0.0.1/*`、`http://localhost/*`：仅用于后台连接**本机**桥
-- 内容脚本仅运行在 `*.xiaomimimo.com` / `*.mimo.mi.com`
+- 内容脚本仅运行在 MiMo 域名与 `yuanbao.tencent.com`
 
 ## 源码结构
 
@@ -107,7 +119,7 @@ python bridge_server_v2.py --server
 kiwi-extension/
 ├── manifest.json    # MV3 清单（host_permissions 指向本机桥）
 ├── background.js    # Service Worker：health / execute / tools / skills / skill
-├── content.js       # 面板 UI、自动检测、解析、执行、注入（约 900 行）
+├── content.js       # 面板 UI、自动检测、解析、执行、注入（约 1100 行）
 ├── content.css      # 玻璃拟态样式（aib- 前缀）
 └── icons/           # 🌉 闪电图标
 ```

@@ -1,11 +1,12 @@
-// AI Agent Bridge — Content Script v1.1.0（注入 MiMo Studio / AI 对话页）
+// AI Agent Bridge — Content Script v1.2.0（注入 MiMo Studio / 腾讯元宝 / AI 对话页）
 // 后台 Service Worker 直连本机桥，绕过 https→http 的 PNA/CORS 限制。
+// 站点适配器：getAdapter() 按域名分发（小米 MiMo / 腾讯元宝 / 通用页面）。
 (() => {
   if (window.__AI_BRIDGE_EXT_LOADED__) return;
   window.__AI_BRIDGE_EXT_LOADED__ = true;
   if (!/^https?:$/.test(location.protocol)) return;
 
-  const VERSION = '1.1.0';
+  const VERSION = '1.2.0';
   const LOG_KEY = 'ai_bridge_ext_log_v1';
   const BUBBLE_POS_KEY = 'aiBridgeBubblePos';
   const DANGEROUS = ['execute_terminal', 'write_file'];
@@ -269,7 +270,9 @@ execute_terminal{"command":"命令"}
     let text = elNode.innerText || elNode.textContent || '';
     const html = elNode.innerHTML || '';
     if (!text.includes('<tool_call>') && html.includes('tool_call')) {
-      const ms = html.match(/&lt;tool_call&gt;[\s\S]*?&lt;\/tool_call&gt;/gi);
+      // 两种渲染形态：① 转义文本 &lt;tool_call&gt; ② 未知元素 <tool_call>（部分站点的 markdown 会直通）
+      const ms = html.match(/&lt;tool_call&gt;[\s\S]*?&lt;\/tool_call&gt;/gi)
+        || html.match(/<tool_call>[\s\S]*?<\/tool_call>/gi);
       if (ms) text = ms.join('\n');
     }
     return unescapeEntities(text);
@@ -293,8 +296,17 @@ execute_terminal{"command":"命令"}
     if (elNode.tagName === 'TEXTAREA' || elNode.tagName === 'INPUT') {
       setNativeValue(elNode, text);
     } else {
-      elNode.innerText = text;
-      elNode.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      // contenteditable：优先用原生编辑通道写入（React 等框架能正确感知变更），失败再降级
+      elNode.focus();
+      let ok = false;
+      try {
+        document.execCommand('selectAll', false, null);
+        ok = document.execCommand('insertText', false, text);
+      } catch (e) { ok = false; }
+      if (!ok) {
+        elNode.innerText = text;
+        elNode.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      }
     }
     elNode.focus();
   }
@@ -318,8 +330,73 @@ execute_terminal{"command":"命令"}
     return { sent: true };
   }
 
+  function genericMessages() {
+    const set = new Set();
+    document.querySelectorAll('.markdown-prose, .markdown, .prose, article, [data-message-author-role="assistant"]').forEach((n) => set.add(n));
+    return Array.from(set);
+  }
+
+  // ---------- 腾讯元宝（yuanbao.tencent.com）适配器 ----------
+  // 页面结构（Next.js）：AI 消息 .agent-chat__list__item--ai / 用户消息 --human；
+  // 输入框容器 .agent-dialogue__content--common__input.agent-chat__input-box（内含 textarea 或 contenteditable）。
+  function yuanbaoInputBox() {
+    const selectors = [
+      'textarea.agent-dialogue__content--common__input',
+      'textarea.agent-chat__input-box',
+      'input.agent-chat__input-box',
+      '.agent-dialogue__content--common__input textarea',
+      '.agent-dialogue__content--common__input [contenteditable="true"]',
+      '.agent-dialogue__content--common__input [role="textbox"]',
+      '.agent-dialogue__content--common__input[contenteditable="true"]',
+      '.agent-chat__input-box textarea',
+      '.agent-chat__input-box [contenteditable="true"]',
+      '.agent-chat__input-box [role="textbox"]',
+      '.agent-chat__input-box[contenteditable="true"]'
+    ];
+    for (const sel of selectors) {
+      const found = document.querySelector(sel);
+      if (found) return found;
+    }
+    return defaultInputBox();
+  }
+  function yuanbaoSendMessage(text) {
+    const input = yuanbaoInputBox();
+    if (!input) return { sent: false, reason: '未找到输入框' };
+    fillInput(input, text);
+    setTimeout(() => {
+      const sendSelectors = [
+        '.agent-dialogue__content--common__input button[aria-label*="发送"]',
+        '.agent-dialogue__content--common__input button[aria-label*="send" i]',
+        '.agent-dialogue__content--common__input button[title*="发送"]',
+        'button[aria-label*="发送"]',
+        'button[aria-label*="send" i]',
+        'button[type="submit"]'
+      ];
+      for (const sel of sendSelectors) {
+        const btn = document.querySelector(sel);
+        if (btn && !btn.disabled) { btn.click(); return; }
+      }
+      // 兜底：回车发送（元宝输入框 Enter 发送、Shift+Enter 换行）
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+    }, 300);
+    return { sent: true };
+  }
+
   function getAdapter() {
     const host = location.hostname;
+    if (host.includes('yuanbao.tencent.com')) {
+      return {
+        name: '腾讯元宝',
+        getMessages: () => {
+          const els = document.querySelectorAll('.agent-chat__list__item--ai');
+          if (els.length) return Array.from(els);
+          return genericMessages();
+        },
+        getText: defaultGetText,
+        getInputBox: yuanbaoInputBox,
+        sendMessage: yuanbaoSendMessage
+      };
+    }
     if (host.includes('xiaomimimo.com') || host.includes('mimo.mi.com')) {
       return {
         name: '小米 Mimo AI Studio',
@@ -331,11 +408,7 @@ execute_terminal{"command":"命令"}
     }
     return {
       name: '通用页面',
-      getMessages: () => {
-        const set = new Set();
-        document.querySelectorAll('.markdown-prose, .markdown, .prose, article, [data-message-author-role="assistant"]').forEach((n) => set.add(n));
-        return Array.from(set);
-      },
+      getMessages: genericMessages,
       getText: defaultGetText,
       getInputBox: defaultInputBox,
       sendMessage: defaultSendMessage
@@ -353,6 +426,31 @@ execute_terminal{"command":"命令"}
     fillInput(input, text);
     toast('💉 已填入输入框：' + (label || '内容') + '（确认后发送）', 'ok');
     return true;
+  }
+
+  // 页面诊断：检查当前站点的适配器是否找得到输入框/消息（换新网站时先跑这个）
+  function runDiagnostics() {
+    const adapter = getAdapter();
+    const lines = [];
+    lines.push('站点适配器: ' + adapter.name);
+    const input = adapter.getInputBox ? adapter.getInputBox() : null;
+    if (input) {
+      const cls = (typeof input.className === 'string' && input.className) ? '.' + input.className.trim().split(/\s+/).slice(0, 2).join('.') : '';
+      lines.push('输入框: ✅ ' + input.tagName + cls);
+    } else {
+      lines.push('输入框: ❌ 未找到（填入/发送会失败，请把这段发给开发者）');
+    }
+    let messages = [];
+    try { messages = adapter.getMessages() || []; } catch (e) { messages = []; }
+    lines.push('AI 消息: ' + messages.length + ' 条');
+    if (messages.length) {
+      let t = '';
+      try { t = adapter.getText(messages[messages.length - 1]) || ''; } catch (e) { t = ''; }
+      lines.push('最后一条预览: ' + truncate(t.replace(/\s+/g, ' ').trim(), 90));
+      lines.push('含 <tool_call>: ' + (t.includes('<tool_call>') ? '是 ✅' : '否'));
+    }
+    lines.push('模式: ' + config.mode + ' · 本页已执行: ' + pageExecCount + ' 次');
+    return lines.join('\n');
   }
 
   // ==================== 执行日志（localStorage 持久化） ====================
@@ -709,7 +807,7 @@ execute_terminal{"command":"命令"}
         '<div class="aib-card-title">🧠 提示词预设（让 AI 一次就懂）</div>' +
         '<select class="aib-select" data-role="preset-select"></select>' +
         '<textarea class="aib-preview" data-role="preset-preview" readonly spellcheck="false"></textarea>' +
-        '<div class="aib-btnrow"><button class="aib-btn" data-act="preset-copy">📋 复制预设</button><button class="aib-btn aib-btn-primary" data-act="preset-fill">💉 填入 MiMo</button></div>' +
+        '<div class="aib-btnrow"><button class="aib-btn" data-act="preset-copy">📋 复制预设</button><button class="aib-btn aib-btn-primary" data-act="preset-fill">💉 填入输入框</button></div>' +
       '</div>' +
 
       '<div class="aib-card">' +
@@ -735,7 +833,13 @@ execute_terminal{"command":"命令"}
         '<button class="aib-btn aib-btn-primary aib-btn-block" data-act="run-paste">🔍 解析并执行</button>' +
         '<button class="aib-btn-green" data-act="scan">⚡ 自动找到页面最新 AI 回复并执行</button>' +
         '<div class="aib-out aib-hidden" data-role="out"></div>' +
-        '<button class="aib-btn aib-btn-block aib-hidden" data-act="copy-out" data-role="copy-out">📋 复制全部结果（粘回 MiMo）</button>' +
+        '<button class="aib-btn aib-btn-block aib-hidden" data-act="copy-out" data-role="copy-out">📋 复制全部结果（粘回 AI）</button>' +
+      '</div>' +
+
+      '<div class="aib-card">' +
+        '<div class="aib-card-title">🔍 页面诊断（适配器自检）</div>' +
+        '<button class="aib-btn aib-btn-block" data-act="diagnose">运行诊断</button>' +
+        '<div class="aib-out aib-hidden" data-role="diag"></div>' +
       '</div>' +
 
       '<div class="aib-card">' +
@@ -774,6 +878,7 @@ execute_terminal{"command":"命令"}
     ui.logList = ui.panel.querySelector('[data-role="log"]');
     ui.logCount = ui.panel.querySelector('[data-role="log-count"]');
     ui.runs = ui.panel.querySelector('[data-role="runs"]');
+    ui.diag = ui.panel.querySelector('[data-role="diag"]');
 
     // 面板内所有 textarea/input 标记 data-aib，避免被当成 MiMo 输入框
     ui.panel.querySelectorAll('textarea, input').forEach((n) => n.setAttribute('data-aib', '1'));
@@ -806,6 +911,11 @@ execute_terminal{"command":"命令"}
         await refreshHealth(true);
         return;
       }
+      if (act === 'diagnose') {
+        ui.diag.textContent = runDiagnostics();
+        ui.diag.classList.remove('aib-hidden');
+        return;
+      }
       if (act === 'scan') { await scanLatestReply(); return; }
       if (act === 'run-paste') { await runPastedText(); return; }
       if (act === 'copy-out') {
@@ -824,7 +934,7 @@ execute_terminal{"command":"命令"}
       if (act === 'preset-copy') {
         const p = currentPreset();
         const ok = await copyText(p.text);
-        toast(ok ? '预设已复制，粘贴到 MiMo 让 AI 学习' : '复制失败', ok ? 'ok' : 'err');
+        toast(ok ? '预设已复制，粘贴到当前 AI 让它学习' : '复制失败', ok ? 'ok' : 'err');
         return;
       }
       if (act === 'preset-fill') {
