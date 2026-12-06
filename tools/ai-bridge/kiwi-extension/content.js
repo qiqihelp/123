@@ -6,7 +6,7 @@
   window.__AI_BRIDGE_EXT_LOADED__ = true;
   if (!/^https?:$/.test(location.protocol)) return;
 
-  const VERSION = '1.2.0';
+  const VERSION = '1.2.1';
   const LOG_KEY = 'ai_bridge_ext_log_v1';
   const BUBBLE_POS_KEY = 'aiBridgeBubblePos';
   const DANGEROUS = ['execute_terminal', 'write_file'];
@@ -138,7 +138,14 @@ execute_terminal{"command":"命令"}
     return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
   }
   function unescapeEntities(text) {
-    return String(text || '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/&quot;/g, '"');
+    // 元宝的代码块有时会把实体再编码一层（例如 &amp;lt;tool_call&amp;gt;）。
+    let out = String(text || '');
+    for (let i = 0; i < 3; i++) {
+      const decoded = out.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'");
+      if (decoded === out) break;
+      out = decoded;
+    }
+    return out;
   }
 
   // ==================== 配置读写（chrome.storage.local，与后台共享） ====================
@@ -269,11 +276,21 @@ execute_terminal{"command":"命令"}
   function defaultGetText(elNode) {
     let text = elNode.innerText || elNode.textContent || '';
     const html = elNode.innerHTML || '';
-    if (!text.includes('<tool_call>') && html.includes('tool_call')) {
-      // 两种渲染形态：① 转义文本 &lt;tool_call&gt; ② 未知元素 <tool_call>（部分站点的 markdown 会直通）
-      const ms = html.match(/&lt;tool_call&gt;[\s\S]*?&lt;\/tool_call&gt;/gi)
-        || html.match(/<tool_call>[\s\S]*?<\/tool_call>/gi);
-      if (ms) text = ms.join('\n');
+    const hasCall = (value) => /<tool_call\b/i.test(unescapeEntities(value));
+
+    // 代码块里的文本在不同浏览器/页面版本中可能只出现在 code.textContent，单读整条消息会漏掉。
+    if (!hasCall(text) && elNode.querySelectorAll) {
+      const codeNodes = elNode.querySelectorAll('pre code, .hyc-content-text, .agent-chat__bubble__content');
+      for (const codeNode of codeNodes) {
+        const candidate = unescapeEntities(codeNode.innerText || codeNode.textContent || '');
+        if (hasCall(candidate)) { text = candidate; break; }
+      }
+    }
+
+    if (!hasCall(text) && html.includes('tool_call')) {
+      // 兼容 HTML 转义以及双重转义的 markdown 代码块。
+      const match = html.match(/(?:&(?:amp;)?lt;|<)tool_call(?:&(?:amp;)?gt;|>)[\s\S]*?(?:&(?:amp;)?lt;|<)[/]tool_call(?:&(?:amp;)?gt;|>)/i);
+      if (match) text = unescapeEntities(match[0]);
     }
     return unescapeEntities(text);
   }
