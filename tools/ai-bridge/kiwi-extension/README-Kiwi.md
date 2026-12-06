@@ -1,4 +1,4 @@
-# 🌉 AI Agent Bridge — Kiwi 浏览器插件包（v1.2.1）
+# 🌉 AI Agent Bridge — Kiwi 浏览器插件包（v1.3.0）
 
 **这是 userscript 的"正式版"**：标准 Chrome Manifest V3 扩展，装在 Kiwi Browser 里用。
 
@@ -6,7 +6,9 @@
 不走页面的 `fetch`，因此 **https 的 MiMo 页面 → http 本机桥 在 Kiwi 里也能打通**，
 不受页面 CORS / Private Network Access 限制。
 
-## 🆕 v1.2.1 新特性
+## 🆕 v1.3.0 新特性
+
+- 🪄 **对话内工具调用卡片**：工具调用执行后，在聊天里显示“使用了 N 个工具”、工具名称、参数摘要及成功/失败状态；代码围栏中的原始协议会折叠为卡片展示。此卡片由扩展绘制，不是元宝原生工具状态。
 
 - 🧩 **代码块工具调用兼容**：元宝把 `<tool_call>` 包在 Markdown 围栏代码块或 HTML 转义后，扩展仍会提取并解析调用。
 
@@ -46,13 +48,13 @@ python bridge_server_v2.py --server
 
 ## 安装 / 更新步骤（Kiwi Browser）
 
-1. 下载插件包：<https://github.com/qiqihelp/123/raw/arena/878d9052-123/tools/ai-bridge/AI-Agent-Bridge-Kiwi-v1.2.1.zip>
+1. 下载插件包：<https://github.com/qiqihelp/123/raw/arena/878d9052-123/tools/ai-bridge/AI-Agent-Bridge-Kiwi-v1.3.0.zip>
 2. 手机**文件管理器**解压（比如 `Download/AI-Agent-Bridge/`）
 3. Kiwi 地址栏输入 **`kiwi://extensions`** → 打开右上角 **「开发者模式」**
 4. **首次安装**：点 **「加载已解压的扩展程序」** → 选中**直接包含 `manifest.json` 的那一层**
 5. **更新**：用新 zip 覆盖旧文件夹 → `kiwi://extensions` 里点该卡片的 **⟳ 重新加载** → AI 页面刷新
 
-> 解压出双层文件夹时（`AI-Agent-Bridge-Kiwi-v1.2.1/AI-Agent-Bridge-Kiwi-v1.2.1/`），选内层那一层。
+> 解压出双层文件夹时（`AI-Agent-Bridge-Kiwi-v1.3.0/AI-Agent-Bridge-Kiwi-v1.3.0/`），选内层那一层。
 
 ## 首次使用（重要：让 AI 变聪明）
 
@@ -76,7 +78,7 @@ python bridge_server_v2.py --server
 ## 腾讯元宝使用步骤
 
 1. Kiwi 地址栏打开 <https://yuanbao.tencent.com/chat/> 并登录、进入一个对话。
-2. 如扩展已安装：在 `kiwi://extensions` 找到 AI Agent Bridge，点「重新加载」，再刷新元宝聊天页；首次安装则加载解压后的 v1.2.1 文件夹。
+2. 如扩展已安装：在 `kiwi://extensions` 找到 AI Agent Bridge，点「重新加载」，再刷新元宝聊天页；首次安装则加载解压后的 v1.3.0 文件夹。
 3. 点页面右下 🌉 → 粘贴后端 Token → 保存；在「页面诊断」点「运行诊断」，应显示适配器「腾讯元宝」且能找到输入框。
 4. 选「完整预设」或 `default` Skill，填入后发送给元宝一次；之后请求使用本机工具。建议先用「半自动」，看过命令与结果再发送。
 5. 诊断显示「AI 消息 0 条」时，先让元宝产生一条回复，再重新诊断。选择器是按公开页面结构适配的，若元宝改版导致找不到输入框，请把诊断文本提供给维护者。

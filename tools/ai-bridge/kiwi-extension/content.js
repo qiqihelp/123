@@ -1,4 +1,4 @@
-// AI Agent Bridge — Content Script v1.2.0（注入 MiMo Studio / 腾讯元宝 / AI 对话页）
+// AI Agent Bridge — Content Script v1.3.0（注入 MiMo Studio / 腾讯元宝 / AI 对话页）
 // 后台 Service Worker 直连本机桥，绕过 https→http 的 PNA/CORS 限制。
 // 站点适配器：getAdapter() 按域名分发（小米 MiMo / 腾讯元宝 / 通用页面）。
 (() => {
@@ -6,7 +6,7 @@
   window.__AI_BRIDGE_EXT_LOADED__ = true;
   if (!/^https?:$/.test(location.protocol)) return;
 
-  const VERSION = '1.2.1';
+  const VERSION = '1.3.0';
   const LOG_KEY = 'ai_bridge_ext_log_v1';
   const BUBBLE_POS_KEY = 'aiBridgeBubblePos';
   const DANGEROUS = ['execute_terminal', 'write_file'];
@@ -102,6 +102,7 @@ execute_terminal{"command":"命令"}
   let isProcessing = false;
   const execCounts = new Map();
   const processedMessages = new WeakSet();
+  const toolUseCards = new WeakMap();
   const seenHashes = new Set();
   const pendingTimers = new WeakMap();
   const pendingTexts = new WeakMap();
@@ -539,6 +540,57 @@ execute_terminal{"command":"命令"}
     return results;
   }
 
+  // 在聊天记录里放一张可展开的工具执行卡片（模拟 AI 产品的原生工具调用展示）。
+  // 注意：这是扩展插入的展示卡，不代表元宝自身的原生工具调用 UI。
+  function renderToolUseCard(sourceMessage, toolCalls, results) {
+    if (!sourceMessage || !sourceMessage.parentNode) return null;
+    const existing = toolUseCards.get(sourceMessage);
+    if (existing && existing.isConnected) return existing;
+
+    const card = document.createElement('details');
+    card.className = 'aib-tool-use-card';
+    card.open = true;
+    const summary = el('summary', 'aib-tool-use-summary', card);
+    el('span', 'aib-tool-use-title', summary, '使用了 ' + results.length + ' 个工具');
+    el('span', 'aib-tool-use-chevron', summary, '⌄');
+    const list = el('div', 'aib-tool-use-list', card);
+    const names = {
+      get_datetime: '获取当前时间', calc: '计算器', get_system_info: '查看系统信息',
+      list_files: '查看文件', read_file: '读取文件', write_file: '写入文件',
+      search_web: '联网搜索', execute_terminal: '运行命令'
+    };
+
+    results.forEach((result, index) => {
+      const call = toolCalls[index] || { toolName: result.tool, arguments: result.args || {} };
+      const row = el('div', 'aib-tool-use-row', list);
+      const icon = el('span', 'aib-tool-use-icon', row, '▣');
+      icon.setAttribute('aria-hidden', 'true');
+      const body = el('div', 'aib-tool-use-body', row);
+      const label = names[call.toolName] || call.toolName || '工具';
+      el('div', 'aib-tool-use-name', body, label);
+      const args = call.arguments || {};
+      const argKey = ['query', 'path', 'file_path', 'expression', 'command'].find((key) => args[key] != null);
+      if (argKey) el('div', 'aib-tool-use-meta', body, truncate(String(args[argKey]), 100));
+      const status = el('span', 'aib-tool-use-status ' + (result.success ? 'is-ok' : 'is-error'), row, result.success ? '✓' : '✕');
+      status.setAttribute('aria-label', result.success ? '成功' : '失败');
+      const detail = truncate(String(result.result == null ? '' : result.result).replace(/\s+/g, ' ').trim(), 180);
+      if (detail) el('div', 'aib-tool-use-result', list, detail);
+    });
+
+    // 代码围栏里的原始协议不用再占据对话正文；真实工具结果仍会通过现有半自动/全自动流程回给 AI。
+    sourceMessage.querySelectorAll('pre').forEach((pre) => {
+      if (/<tool_call\b/i.test(unescapeEntities(pre.textContent || ''))) pre.classList.add('aib-tool-call-code-source');
+    });
+
+    const anchor = sourceMessage.closest('.agent-chat__list__item--ai')
+      || sourceMessage.closest('#message-list .group.flex-row')
+      || sourceMessage;
+    if (anchor.parentNode) anchor.parentNode.insertBefore(card, anchor.nextSibling);
+    else sourceMessage.appendChild(card);
+    toolUseCards.set(sourceMessage, card);
+    return card;
+  }
+
   async function deliverResults(results) {
     const text = buildResultText(results);
     _setOut(text);
@@ -626,6 +678,7 @@ execute_terminal{"command":"命令"}
         isProcessing = true;
         try {
           const results = await runToolCalls(toolCalls);
+          renderToolUseCard(msgEl, toolCalls, results);
           await deliverResults(results);
         } finally {
           isProcessing = false;
@@ -1086,10 +1139,11 @@ execute_terminal{"command":"命令"}
     let messages = [];
     try { messages = adapter.getMessages(); } catch (e) {}
     let target = null;
+    let targetEl = null;
     for (let i = messages.length - 1; i >= 0; i--) {
       let text = '';
       try { text = adapter.getText(messages[i]); } catch (e) { continue; }
-      if (text && text.indexOf('<tool_call>') !== -1) { target = text; break; }
+      if (text && text.indexOf('<tool_call>') !== -1) { target = text; targetEl = messages[i]; break; }
     }
     if (!target) {
       toast('没有在页面上找到包含 <tool_call> 的 AI 回复。试试把回复粘贴到下方文本框。', 'warn');
@@ -1100,6 +1154,7 @@ execute_terminal{"command":"命令"}
     isProcessing = true;
     try {
       const results = await runToolCalls(toolCalls);
+      renderToolUseCard(targetEl, toolCalls, results);
       await deliverResults(results);
     } finally {
       isProcessing = false;
