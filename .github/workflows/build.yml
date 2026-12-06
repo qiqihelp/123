@@ -83,9 +83,10 @@ jobs:
 
       - name: Add browser mini games
         run: |
-          mkdir -p build-web/mathwar build-web/stickwar
+          mkdir -p build-web/mathwar build-web/stickwar build-web/jujutsu-duel
           cp -r mathwar/. build-web/mathwar/
           cp -r stickwar/. build-web/stickwar/
+          cp -r jujutsu-duel/. build-web/jujutsu-duel/
 
       # 两个 Pages action 都升到 node24 版本：旧版本（v3 / v4）声明的是 node20，
       # 在 runner 上被强制用 Node 24 运行，deploy-pages 因此读不到 artifact，

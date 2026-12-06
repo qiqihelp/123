@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#090b12">
+  <meta name="description" content="在新宿展开领域对决，操控五条悟迎战两面宿傩。零依赖、浏览器即玩的原创粉丝小游戏。">
+  <title>最强对决 · 五条悟 vs 宿傩</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="site-shell">
+    <header class="topbar">
+      <a class="brand" href="#top" aria-label="最强对决主页">
+        <span class="brand-mark" aria-hidden="true">∞</span>
+        <span class="brand-copy"><strong>领域对决</strong><small>INFINITE DUEL · FAN GAME</small></span>
+      </a>
+      <div class="topbar-meta">
+        <span class="location-chip"><i></i> 东京 · 新宿</span>
+        <span class="event-label">特级咒术师限定对决</span>
+      </div>
+      <div class="topbar-actions" aria-label="游戏设置">
+        <button id="soundBtn" class="icon-button sound-button" type="button" aria-label="关闭音效" title="音效开关">♫</button>
+        <button id="helpBtn" class="icon-button" type="button" aria-label="操作说明" title="操作说明">?</button>
+        <button id="restartBtn" class="icon-button" type="button" aria-label="重新开始" title="重新开始本场">↻</button>
+        <button id="pauseBtn" class="icon-button pause-button" type="button" aria-label="暂停游戏" title="暂停 / 继续">Ⅱ</button>
+      </div>
+    </header>
+
+    <main id="top">
+      <section class="page-heading" aria-label="对决介绍">
+        <div>
+          <span class="eyebrow"><i></i> 新宿决战 / 特级咒术师交锋</span>
+          <h1>最强之战 <span>—</span> <em>领域对撞</em></h1>
+        </div>
+        <div class="match-format"><span class="format-dot"></span><span><small>对战规则</small><strong>三局两胜 · 60 秒 / 局</strong></span></div>
+      </section>
+
+      <section class="arena-card" aria-label="五条悟与宿傩的战斗场地">
+        <div class="arena-topline">
+          <span class="stage-name"><b>01</b> SHINJUKU SHOWDOWN</span>
+          <span class="arena-warning"><i></i> 领域展开，注意闪避</span>
+          <span id="roundReadout" class="round-readout">第 1 局 <i>·</i> BO3</span>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="battleCanvas" width="1280" height="720" aria-label="横版动作游戏战场。键盘 A、D 移动，W 跳跃，J、K 攻击，Q、E 释放术式，R 展开领域。"></canvas>
+          <div class="compact-hud" aria-label="战斗状态">
+            <div class="compact-fighter compact-gojo">
+              <div class="compact-name-line"><strong>五条悟</strong><span id="mobileGojoHp">100</span></div>
+              <div class="compact-hp-track"><i id="mobileGojoBar"></i></div>
+              <div class="compact-energy-line"><small>咒力</small><div class="compact-energy-track"><i id="mobileEnergyBar"></i></div></div>
+            </div>
+            <div class="compact-timer"><small id="mobileRound">R1</small><strong id="mobileClock">60</strong></div>
+            <div class="compact-fighter compact-sukuna">
+              <div class="compact-name-line"><span id="mobileSukunaHp">100</span><strong>两面宿傩</strong></div>
+              <div class="compact-hp-track"><i id="mobileSukunaBar"></i></div>
+              <div class="compact-energy-line"><small>领域</small><div class="compact-energy-track"><i id="mobileSukunaEnergyBar"></i></div></div>
+            </div>
+          </div>
+
+          <section id="introScreen" class="screen-cover intro-cover" role="dialog" aria-modal="true" aria-labelledby="introTitle">
+            <div class="cover-panel intro-panel">
+              <div class="cover-kicker"><span class="kicker-line"></span> 非官方粉丝游戏 · 原创矢量战斗</div>
+              <div class="cover-matchup" aria-label="五条悟对宿傩">
+                <div class="matchup-name gojo-name"><small>THE HONORED ONE</small><strong>五条悟</strong><em>GOJO SATORU</em></div>
+                <div class="versus-mark"><span>VS</span><i></i></div>
+                <div class="matchup-name sukuna-name"><small>THE KING OF CURSES</small><strong>两面宿傩</strong><em>RYOMEN SUKUNA</em></div>
+              </div>
+              <h2 id="introTitle">这一次，<em>谁才是最强？</em></h2>
+              <p>在新宿废墟中迎战诅咒之王。用近战连击积攒咒力，<br class="desktop-break">以「苍」「赫」创造破绽——然后展开你的领域。</p>
+              <div class="intro-hints"><span><kbd>A</kbd><kbd>D</kbd> 移动</span><span><kbd>W</kbd> 跳跃</span><span><kbd>S</kbd> 防御</span><span><kbd>J</kbd> 连击</span><span><kbd>Q</kbd><kbd>E</kbd> 术式</span></div>
+              <button id="startBtn" class="primary-button" type="button"><span>开始对决</span><b>↗</b></button>
+              <div class="cover-foot"><span>单人挑战 · 宿傩由 AI 操控</span><span>操作也支持触屏按钮</span></div>
+            </div>
+          </section>
+
+          <section id="pauseScreen" class="screen-cover compact-cover" role="dialog" aria-modal="true" aria-labelledby="pauseTitle" hidden>
+            <div class="cover-panel compact-panel">
+              <span class="modal-symbol pause-symbol">Ⅱ</span>
+              <span class="eyebrow">战斗暂停</span>
+              <h2 id="pauseTitle">先调整呼吸。</h2>
+              <p>领域中的时间暂时停住了。</p>
+              <button id="resumeBtn" class="primary-button" type="button"><span>继续战斗</span><b>→</b></button>
+              <button id="pauseRestartBtn" class="secondary-button" type="button">重新开始对决</button>
+            </div>
+          </section>
+
+          <section id="resultScreen" class="screen-cover compact-cover" role="dialog" aria-modal="true" aria-labelledby="resultTitle" hidden>
+            <div class="cover-panel compact-panel result-panel">
+              <span id="resultSymbol" class="modal-symbol result-symbol">✦</span>
+              <span id="resultEyebrow" class="eyebrow">战斗记录 / 已更新</span>
+              <h2 id="resultTitle">回合结束</h2>
+              <p id="resultBody">...</p>
+              <div class="result-score"><span>五条悟 <b id="gojoWins">0</b></span><i>—</i><span><b id="sukunaWins">0</b> 宿傩</span></div>
+              <button id="resultAction" class="primary-button" type="button"><span>下一回合</span><b>→</b></button>
+              <button id="resultRestart" class="secondary-button" type="button">重新开始整场</button>
+            </div>
+          </section>
+
+          <section id="helpScreen" class="screen-cover help-cover" role="dialog" aria-modal="true" aria-labelledby="helpTitle" hidden>
+            <div class="cover-panel help-panel">
+              <button id="helpClose" class="close-button" type="button" aria-label="关闭操作说明">×</button>
+              <span class="eyebrow">操作简报 / TECHNIQUE GUIDE</span>
+              <h2 id="helpTitle">掌握距离，<em>再展开领域。</em></h2>
+              <div class="help-grid">
+                <article><kbd>A</kbd><kbd>D</kbd><h3>移动</h3><p>靠近对手打出连段，或拉开距离躲避斩击。</p></article>
+                <article><kbd>W</kbd><h3>跳跃</h3><p>跃起可以避开地面攻击与宿傩的领域斩击。</p></article>
+                <article><kbd>S</kbd><h3>防御</h3><p>正面格挡会大幅减少伤害，但无法完全免伤。</p></article>
+                <article><kbd>J</kbd><kbd>K</kbd><h3>轻击 / 重击</h3><p>轻击可以连段；重击更慢，但命中与击退更强。</p></article>
+                <article><kbd>Q</kbd><kbd>E</kbd><h3>苍 / 赫</h3><p>咒力足够时释放远程术式。命中和受击都会积攒咒力。</p></article>
+                <article><kbd>R</kbd><h3>无量空处</h3><p>咒力满格后展开领域，对宿傩造成重创并使其短暂失衡。</p></article>
+              </div>
+              <div class="help-bottom"><span>战斗中按 <kbd>Esc</kbd> 暂停</span><button id="helpDone" class="secondary-button" type="button">明白了</button></div>
+            </div>
+          </section>
+        </div>
+        <div class="arena-bottomline">
+          <div class="fight-status"><i id="statusLamp"></i><span id="phaseText" role="status" aria-live="polite">等待双方入场</span></div>
+          <div class="bottom-note"><span>咒力</span><strong id="energyReadout">0%</strong><div class="mini-meter"><i id="energyMiniBar"></i></div></div>
+          <div class="arena-hint">击中对手积攒咒力 <span>·</span> 满格释放领域</div>
+        </div>
+      </section>
+
+      <section class="controller-panel" aria-label="游戏操作">
+        <div class="movement-controller">
+          <div class="controller-heading"><span class="controller-icon">⌖</span><span><strong>移动与防御</strong><small>键盘 / 触屏均可</small></span></div>
+          <div class="touch-pad" aria-label="触屏移动与防御">
+            <button class="pad-button" type="button" data-hold="left" aria-label="向左移动"><span>←</span><small>A</small></button>
+            <button class="pad-button jump-button" type="button" data-tap="jump" aria-label="跳跃"><span>↑</span><small>跳跃</small></button>
+            <button class="pad-button" type="button" data-hold="right" aria-label="向右移动"><span>→</span><small>D</small></button>
+            <button class="pad-button guard-button" type="button" data-hold="guard" aria-label="防御"><span>◈</span><small>防御</small></button>
+          </div>
+        </div>
+        <div class="ability-controller">
+          <div class="controller-heading ability-heading"><span class="controller-icon blue-icon">✦</span><span><strong>无下限咒术</strong><small>基础攻击命中后积攒咒力</small></span><span class="ability-ready" id="abilityReady">等待开战</span></div>
+          <div class="ability-buttons">
+            <button class="ability-button light-ability" type="button" data-action="light"><kbd>J</kbd><span class="ability-glyph">✧</span><span class="ability-copy"><strong>苍 · 连击</strong><small>快速近身攻击</small></span></button>
+            <button class="ability-button heavy-ability" type="button" data-action="heavy"><kbd>K</kbd><span class="ability-glyph">╱</span><span class="ability-copy"><strong>重击 · 破势</strong><small>高伤害 / 慢起手</small></span></button>
+            <button class="ability-button blue-ability" type="button" data-action="blue"><kbd>Q</kbd><span class="ability-glyph">◉</span><span class="ability-copy"><strong>术式顺转 · 苍</strong><small>消耗 24 咒力</small></span></button>
+            <button class="ability-button red-ability" type="button" data-action="red"><kbd>E</kbd><span class="ability-glyph">✹</span><span class="ability-copy"><strong>术式反转 · 赫</strong><small>消耗 34 咒力</small></span></button>
+            <button class="ability-button domain-ability" type="button" data-action="domain"><kbd>R</kbd><span class="ability-glyph">∞</span><span class="ability-copy"><strong>领域展开</strong><small>无量空处 · 满咒力</small></span><i class="domain-charge" id="domainCharge"></i></button>
+          </div>
+        </div>
+      </section>
+
+      <footer class="site-footer"><span>原创矢量美术 · 浏览器即玩 · 无需安装</span><span>本作是非官方粉丝创作，与原作版权方无关</span></footer>
+    </main>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>
