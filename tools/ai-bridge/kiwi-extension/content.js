@@ -1,4 +1,4 @@
-// AI Agent Bridge — Content Script v1.3.0（注入 MiMo Studio / 腾讯元宝 / AI 对话页）
+// AI Agent Bridge — Content Script v1.4.0（注入 MiMo Studio / 腾讯元宝 / AI 对话页）
 // 后台 Service Worker 直连本机桥，绕过 https→http 的 PNA/CORS 限制。
 // 站点适配器：getAdapter() 按域名分发（小米 MiMo / 腾讯元宝 / 通用页面）。
 (() => {
@@ -400,8 +400,69 @@ execute_terminal{"command":"命令"}
     return { sent: true };
   }
 
+  // ---------- 通义千问网页（chat.qwen.ai）适配器 ----------
+  // 国际版常见结构：textarea.message-input-textarea、.message-input-right-button-send；
+  // 答案正文常见 .response-message-content.phase-answer，前端改版时通过多候选 + 页面诊断兜底。
+  function qwenInputBox() {
+    const selectors = [
+      'textarea.message-input-textarea',
+      '#chat-input',
+      'textarea.text-area-box-web',
+      '[contenteditable="true"][role="textbox"]',
+      'textarea:not([data-aib])'
+    ];
+    for (const sel of selectors) {
+      const found = document.querySelector(sel);
+      if (found && !found.closest('#aib-panel')) return found;
+    }
+    return null;
+  }
+  function qwenMessages() {
+    const selectors = [
+      '.response-message-content.phase-answer',
+      '.response-message-content',
+      '[class*="chat-message-assistant"]',
+      '[data-message-author-role="assistant"]',
+      '[data-role="assistant"]'
+    ];
+    for (const selector of selectors) {
+      const found = Array.from(document.querySelectorAll(selector));
+      if (found.length) return found.filter((node) => !node.closest('#aib-panel'));
+    }
+    return genericMessages().filter((node) => !node.closest('#aib-panel'));
+  }
+  function qwenSendMessage(text) {
+    const input = qwenInputBox();
+    if (!input) return { sent: false, reason: '未找到通义千问输入框' };
+    fillInput(input, text);
+    setTimeout(() => {
+      const sendSelectors = [
+        '.message-input-right-button-send',
+        'button.send-button',
+        'button[aria-label*="发送"]',
+        'button[aria-label*="send" i]',
+        'button[type="submit"]'
+      ];
+      for (const selector of sendSelectors) {
+        const button = document.querySelector(selector);
+        if (button && !button.disabled && !button.closest('#aib-panel')) { button.click(); return; }
+      }
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+    }, 250);
+    return { sent: true };
+  }
+
   function getAdapter() {
     const host = location.hostname;
+    if (host === 'chat.qwen.ai' || host.endsWith('.chat.qwen.ai')) {
+      return {
+        name: '通义千问（Qwen）',
+        getMessages: qwenMessages,
+        getText: defaultGetText,
+        getInputBox: qwenInputBox,
+        sendMessage: qwenSendMessage
+      };
+    }
     if (host.includes('yuanbao.tencent.com')) {
       return {
         name: '腾讯元宝',
