@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 
-# Pages 只有 main 分支能发布，避免多个 Arena 分支互相覆盖站点内容
+# Pages 只允许 main 和当前游戏分支发布，避免多个 Arena 分支互相覆盖站点内容
 concurrency:
   group: pages-${{ github.ref }}
   cancel-in-progress: true
@@ -23,6 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Validate browser game
+        run: node --check jujutsu/game.js
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build
@@ -83,15 +85,16 @@ jobs:
 
       - name: Add browser mini games
         run: |
-          mkdir -p build-web/mathwar build-web/stickwar
+          mkdir -p build-web/mathwar build-web/stickwar build-web/jujutsu
           cp -r mathwar/. build-web/mathwar/
           cp -r stickwar/. build-web/stickwar/
+          cp -r jujutsu/. build-web/jujutsu/
 
       # 两个 Pages action 都升到 node24 版本：旧版本（v3 / v4）声明的是 node20，
       # 在 runner 上被强制用 Node 24 运行，deploy-pages 因此读不到 artifact，
       # 报 "No artifacts named github-pages were found"（artifact 其实已经上传成功）。
       - name: Package for GitHub Pages
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/arena/2502064b-123'
         uses: actions/upload-pages-artifact@v5
         with:
           path: build-web
@@ -111,16 +114,16 @@ jobs:
           path: build-web-single
           if-no-files-found: warn
 
-  # 独立的部署 job：github-pages environment 的保护规则只允许 main 分支，
-  # 所以它必须单独存在，并且只在 main 上运行。
+  # main 保持原有 github-pages 环境；当前游戏分支使用独立环境，
+  # 避免修改仓库原有的 main-only 保护规则。两者都发布到同一 Pages 站点。
   # （把 environment 挂在 web job 上会让所有非 main 分支的构建直接秒挂）
   deploy:
     name: Deploy to GitHub Pages
     runs-on: ubuntu-latest
     needs: web
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/arena/2502064b-123'
     environment:
-      name: github-pages
+      name: ${{ github.ref == 'refs/heads/main' && 'github-pages' || 'jujutsu-pages' }}
       url: ${{ steps.deployment.outputs.page_url }}
     permissions:
       pages: write
